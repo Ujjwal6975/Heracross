@@ -1,0 +1,156 @@
+import hashlib
+import json
+import time
+
+from fastapi import HTTPException
+from kubernetes import client
+from kubernetes.client.rest import ApiException
+
+from app import audit_log, snapshot, store, testing, verdict
+from app.discovery import build_discovery
+from app.k8s_client import get_api_clients
+from app.models import Recommendation
+from app.policy_gen import MANAGED_BY_LABEL, to_manifest
+from app.probe import probe_matrix, probe_pairs
+from app.whatif import predict_after
+
+SETTLE_TIMEOUT_S = 10
+
+_SERVER_FIELDS = ("resourceVersion", "uid", "creationTimestamp", "managedFields", "generation", "annotations", "selfLink")
+
+
+def _sha256(obj) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+
+
+def _read_existing(networking, name: str, namespace: str) -> dict | None:
+    try:
+        obj = networking.read_namespaced_network_policy(name, namespace)
+    except ApiException as exc:
+        if exc.status == 404:
+            return None
+        raise
+    manifest = client.ApiClient().sanitize_for_serialization(obj)
+    for field in _SERVER_FIELDS:
+        manifest.get("metadata", {}).pop(field, None)
+    manifest.pop("status", None)
+    return manifest
+
+
+def _apply(networking, manifest: dict) -> None:
+    name, namespace = manifest["metadata"]["name"], manifest["metadata"]["namespace"]
+    try:
+        networking.create_namespaced_network_policy(namespace, manifest)
+    except ApiException as exc:
+        if exc.status != 409:
+            raise
+        current = networking.read_namespaced_network_policy(name, namespace)
+        body = json.loads(json.dumps(manifest))
+        body["metadata"]["resourceVersion"] = current.metadata.resource_version
+        networking.replace_namespaced_network_policy(name, namespace, body)
+
+
+def _wait_until_blocked(expected_blocked: set[tuple[str, str, int]]) -> None:
+    """Calico programs the dataplane asynchronously. Re-probe just the flows
+    that should now be blocked until they are, or the timeout passes. The
+    verdict is computed from a full probe afterwards either way, so waiting
+    can't hide a policy that doesn't work -- it only avoids a false alarm
+    from probing a few hundred milliseconds too early."""
+    if not expected_blocked:
+        return
+    deadline = time.monotonic() + SETTLE_TIMEOUT_S
+    while time.monotonic() < deadline:
+        discovery = build_discovery()
+        pairs = [(s, t, p) for s, t, p in probe_pairs(discovery) if (s.id, t.workload_id, p) in expected_blocked]
+        if not any(r["reachable"] for r in probe_matrix(discovery, pairs).values()):
+            return
+        time.sleep(1)
+
+
+def enforce(rec_id: str, actor: str) -> dict:
+    rec = store.get_recommendation(rec_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"No recommendation '{rec_id}'")
+    if rec["status"] != "approved":
+        raise HTTPException(
+            status_code=409,
+            detail=f"'{rec_id}' is {rec['status']}. An administrator must approve it before Heracross will enforce it.",
+        )
+
+    snap = snapshot.get_snapshot(refresh=True)
+    proposed, predicted = predict_after(Recommendation(**rec), snap)
+    broken = [p for p in predicted if p.intended and not p.predicted_reachable]
+    if broken:
+        raise HTTPException(
+            status_code=409,
+            detail="Refusing to enforce: the simulator predicts this policy would block intended flows: "
+            + ", ".join(f"{p.source}->{p.target}:{p.port}" for p in broken),
+        )
+
+    # Baseline captured immediately before the change, so 'before' can never
+    # be stale or accidentally taken after a policy was already in place.
+    testing.run_probe_run(rec_id, "before")
+
+    networking = get_api_clients()["networking"]
+    manifest = to_manifest(proposed)
+    previous = _read_existing(networking, manifest["metadata"]["name"], manifest["metadata"]["namespace"])
+    _apply(networking, manifest)
+
+    store.save_enforcement(rec_id, manifest, previous, [p.model_dump() for p in predicted], actor)
+    store.set_status(rec_id, "enforced", actor)
+    audit_log.record(
+        "policy_enforced",
+        actor=actor,
+        rec_id=rec_id,
+        payload={"policy": manifest, "policy_sha256": _sha256(manifest), "replaced_existing": previous is not None},
+    )
+    snapshot.invalidate()
+
+    _wait_until_blocked({(p.source, p.target, p.port) for p in predicted if p.currently_reachable and not p.predicted_reachable})
+    testing.run_probe_run(rec_id, "after")
+
+    result = verdict.compute(rec_id)
+    audit_log.record(
+        "verdict",
+        rec_id=rec_id,
+        payload={
+            "contained": result.contained,
+            "legitimate_traffic_preserved": result.legitimate_traffic_preserved,
+            "prediction_agreement": result.prediction_agreement,
+            "checked_flows": result.checked_flows,
+        },
+    )
+    return {"policy": manifest, "verdict": result.model_dump()}
+
+
+def rollback(rec_id: str, actor: str) -> dict:
+    actor = (actor or "").strip()
+    if not actor:
+        raise HTTPException(status_code=400, detail="An approver name is required to roll back")
+    rec = store.get_recommendation(rec_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"No recommendation '{rec_id}'")
+    enforcement = store.get_enforcement(rec_id)
+    if rec["status"] != "enforced" or enforcement is None:
+        raise HTTPException(status_code=409, detail=f"'{rec_id}' is {rec['status']}; only an enforced recommendation can be rolled back")
+
+    networking = get_api_clients()["networking"]
+    meta = enforcement["policy"]["metadata"]
+    previous = enforcement["previous_policy"]
+    if previous:
+        _apply(networking, previous)
+        action = "restored the policy that existed before enforcement"
+    else:
+        try:
+            current = networking.read_namespaced_network_policy(meta["name"], meta["namespace"])
+            if (current.metadata.labels or {}).get(MANAGED_BY_LABEL) == "heracross":
+                networking.delete_namespaced_network_policy(meta["name"], meta["namespace"])
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+        action = "deleted the Heracross-managed policy"
+
+    store.set_status(rec_id, "rolled_back", actor)
+    audit_log.record("rolled_back", actor=actor, rec_id=rec_id, payload={"policy": meta["name"], "namespace": meta["namespace"], "action": action})
+    snapshot.invalidate()
+    return {"status": "rolled_back", "action": action}

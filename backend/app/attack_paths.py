@@ -2,7 +2,7 @@ from typing import Iterable
 
 import networkx as nx
 
-from app.models import AttackPath, BlastRadius, DiscoverySnapshot, Flow
+from app.models import AttackPath, BlastDelta, BlastRadius, DiscoverySnapshot, Flow
 
 # Plain, stated weights so the score can be explained in one sentence:
 # "the sum of what an attacker could touch, weighted by how sensitive it is".
@@ -53,3 +53,24 @@ def blast_radius(graph: nx.DiGraph, discovery: DiscoverySnapshot, source: str) -
 
 def blast_radius_all(graph: nx.DiGraph, discovery: DiscoverySnapshot) -> list[BlastRadius]:
     return [blast_radius(graph, discovery, w.id) for w in discovery.workloads]
+
+
+def blast_deltas(discovery: DiscoverySnapshot, edges_before, edges_after) -> list[BlastDelta]:
+    """Per workload, how much a compromise of it could reach before vs after
+    a change. Only workloads whose numbers actually move are returned."""
+    before_graph, after_graph = reachability_graph(edges_before), reachability_graph(edges_after)
+    deltas = []
+    for w in discovery.workloads:
+        b = blast_radius(before_graph, discovery, w.id)
+        a = blast_radius(after_graph, discovery, w.id)
+        if (b.direct_score, b.transitive_score) != (a.direct_score, a.transitive_score):
+            deltas.append(
+                BlastDelta(
+                    source=w.id,
+                    direct_before=b.direct_score,
+                    direct_after=a.direct_score,
+                    transitive_before=b.transitive_score,
+                    transitive_after=a.transitive_score,
+                )
+            )
+    return sorted(deltas, key=lambda d: d.direct_after - d.direct_before)

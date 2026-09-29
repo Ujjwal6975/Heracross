@@ -118,3 +118,108 @@ class BlastRadius(BaseModel):
     direct_score: int
     transitive_score: int
     paths_to_sensitive: list[AttackPath]
+
+
+class AllowedSource(BaseModel):
+    source: str
+    port: int
+
+
+class Recommendation(BaseModel):
+    id: str
+    target: str
+    status: str  # pending | approved | rejected | enforced | rolled_back
+    action: str
+    allow: list[AllowedSource]
+    blocks: list[str]
+    findings: list[RiskFinding]
+    max_severity: str
+    score: int
+    created_at: str
+    updated_at: str
+    decided_by: Optional[str] = None
+    decided_at: Optional[str] = None
+
+
+class PredictedFlow(BaseModel):
+    source: str
+    target: str
+    port: int
+    intended: bool
+    currently_reachable: Optional[bool]
+    predicted_reachable: bool
+    reason: str
+
+
+class BlastDelta(BaseModel):
+    source: str
+    direct_before: int
+    direct_after: int
+    transitive_before: int
+    transitive_after: int
+
+
+class WhatIf(BaseModel):
+    recommendation_id: str
+    policy: dict
+    flows_into_target: list[PredictedFlow]
+    newly_blocked: list[PredictedFlow]
+    broken_intended: list[PredictedFlow]
+    safe: bool
+    blast_radius: list[BlastDelta]
+
+
+class ProbeResult(BaseModel):
+    source: str
+    target: str
+    port: int
+    reachable: bool
+    detail: str
+
+
+class ProbeRun(BaseModel):
+    stage: str  # before | after
+    recorded_at: str
+    results: list[ProbeResult]
+
+
+class FlowCheck(BaseModel):
+    source: str
+    target: str
+    port: int
+    before: Optional[bool]
+    predicted: Optional[bool]
+    after: Optional[bool]
+
+
+class Verdict(BaseModel):
+    recommendation_id: str
+    complete: bool
+    contained: Optional[bool]
+    legitimate_traffic_preserved: Optional[bool]
+    prediction_agreement: Optional[float]  # 0..1 over probed flows
+    checked_flows: int
+    mismatches: list[FlowCheck]  # predicted != observed after
+    broken_legitimate: list[FlowCheck]
+    still_open: list[FlowCheck]
+    blast_radius: list[BlastDelta]
+    note: str
+
+
+class AuditEvent(BaseModel):
+    seq: int
+    ts: str
+    actor: str
+    action: str
+    rec_id: Optional[str]
+    payload: dict
+    prev_hash: str
+    hash: str
+
+
+class ChainStatus(BaseModel):
+    valid: bool
+    events: int
+    head: str
+    first_bad_seq: Optional[int]
+    reason: str
