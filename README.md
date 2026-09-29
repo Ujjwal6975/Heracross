@@ -1,166 +1,218 @@
-# Heracross — Zero-Trust Hybrid Security Platform
+# Heracross: Zero-Trust Hybrid Security Platform
 
-B.Tech Major Project &mdash; UPES, Semester 7
+B.Tech Major Project, UPES, Semester 7
+**Team:** Ujjwal Rawat (500122210), Aman Rajpoot (500123398) · **Guide:** Dr. Sumitra
 
-**Team:** Ujjwal Rawat (500122210), Aman Rajpoot (500123398)
-**Guide:** Dr. Sumitra
+Heracross answers one question for a Kubernetes environment: *if a workload is compromised, what can an attacker reach from it, and can we safely take that reach away?* It runs a closed loop against a real cluster:
 
-## What this is
+```
+ discover ──► probe ──► compare with intent ──► score risk ──► attack paths / blast radius
+                                                                       │
+ verify ◄── re-probe ◄── enforce ◄── admin approves ◄── what-if ◄── recommend
+   │
+   └──► tamper-evident audit trail ──► continuous drift monitoring
+```
 
-Heracross is a closed-loop security workflow for Kubernetes. Given a cluster
-with multiple workloads, it:
+The contribution is the integration: a finding goes all the way to an administrator-approved, enforced NetworkPolicy, with its effect **predicted before** it is applied and **measured after**. Zero trust, NetworkPolicies and attack graphs are all existing ideas.
 
-1. **Discovers** the live cluster state (pods, services, existing NetworkPolicies).
-2. **Builds a communication graph** by actively probing reachability between workloads.
-3. **Identifies risky paths** with a rule-based, explainable engine (not machine learning).
-4. **Recommends a mitigation** (a `DENY` action with the reasoning attached).
-5. Requires an **administrator to explicitly approve** the recommendation &mdash;
-   Heracross never enforces anything on its own.
-6. **Generates a real Kubernetes `NetworkPolicy`** from the approved recommendation.
-7. **Enforces it** against the live cluster via the Kubernetes API.
-8. Runs a **controlled before/after connectivity test** to prove the risky
-   path is blocked while legitimate traffic still works.
-9. Produces an **audit record** with a computed verdict: was the path
-   actually contained, and was legitimate traffic preserved?
+## Headline results (live lab, reproducible with `scripts/e2e_demo.py`)
 
-The worked example used throughout: a `Web` service that can unnecessarily
-reach a `Database` directly, bypassing the intended `API` tier. Heracross
-identifies `Web -> Database` as the risky path (while correctly leaving
-`API -> Database` alone, since that access is legitimate), and demonstrates
-containing it without breaking `Web -> API`.
-
-## Current implementation status
-
-| Area | Status |
+| | |
 |---|---|
-| Kind cluster + Calico CNI (real NetworkPolicy enforcement) | **Implemented** |
-| Web / API / Database lab workloads with an intentional risky path | **Implemented** |
-| Live cluster discovery via the Kubernetes API | **Implemented** |
-| Communication graph via live connectivity probes | **Implemented** |
-| Rule-based explainable risk engine | **Implemented** |
-| Recommendation + human-in-the-loop approval | **Implemented** |
-| NetworkPolicy generation | **Implemented** |
-| Enforcement via the Kubernetes API | **Implemented** |
-| Controlled before/after connectivity testing | **Implemented** |
-| Audit record with computed containment verdict | **Implemented** |
-| Web dashboard (topology view, approve/enforce/test UI) | **Implemented** |
-| AI-assisted recommendation explanations | Not built yet (planned) |
-| Multi-cluster / true hybrid-cloud discovery | Not built yet (out of scope for MVP) |
-| RBAC-aware risk analysis | Partial (RBAC is discovered, not yet factored into risk scoring) |
+| Workload pairs probed | 25, in under 1 s (parallel, from inside each pod) |
+| Pairs reachable in the default-allow baseline | 25 of 25 |
+| Pairs actually needed (declared intent) | 7 (incl. internet → web) |
+| Top finding | `web → db`, **critical (9)** |
+| Enforce loop (baseline → apply → converge → re-probe → verdict) | ~6 s |
+| Verdict after hardening `db` | contained ✓ · legitimate traffic preserved ✓ · **prediction agreement 100% (25/25 flows)** |
+| Direct blast radius of a compromised `web`, db + cache hardened | 10 → 2 |
 
-Everything above the line marked "Implemented" has been run and verified
-against a real local Kubernetes cluster, not mocked.
+## Implementation status
 
-## Architecture
+| Capability | Status |
+|---|---|
+| Kind cluster + Calico CNI (real NetworkPolicy enforcement) | Implemented |
+| Zoned lab (dmz / app / data) with probe sidecars and declared intent | Implemented |
+| Discovery of zones, workloads, services and full NetworkPolicy specs | Implemented |
+| Parallel in-pod TCP probe matrix, restricted to labeled lab namespaces | Implemented |
+| Intent vs observed comparison | Implemented |
+| Rule-based, explainable risk scoring | Implemented |
+| Attack paths and sensitivity-weighted blast radius (direct + transitive) | Implemented |
+| NetworkPolicy what-if simulator | Implemented |
+| Least-privilege policy generation (per target, from intent) | Implemented |
+| Human-in-the-loop approve / reject / enforce / rollback, with named actor | Implemented |
+| Automatic before/after testing and verdict with prediction agreement | Implemented |
+| Hash-chained audit log with verification | Implemented |
+| Per-recommendation HTML evidence report | Implemented |
+| Continuous drift monitoring | Implemented |
+| Advisory AI explanations (local Ollama) with grounding checks and fallback | Implemented |
+| Dashboard | Implemented |
+| Real multi-cloud / multi-cluster | **Not built.** Hybrid is represented by zone namespaces on one cluster |
+| Observed production traffic (flow logs, eBPF) | **Not built.** Reachability comes from controlled probes |
+| Egress policies, service identity / mTLS | **Not built** (future work) |
 
-```
-+------------------+       kubectl-exec-style        +------------------+
-|  FastAPI backend | <----- probes (curl/nc) -------> |  Kind cluster    |
-|  (backend/app)   |                                  |  + Calico CNI    |
-|                  | <----- Kubernetes API calls ----> |  (heracross-lab) |
-|  SQLite store    |        (discovery, apply          |  Web / API / DB  |
-|  (recommendations|         NetworkPolicy)            |  workloads       |
-|   + test results)|                                  +------------------+
-+------------------+
-         ^
-         | HTTP / fetch()
-+------------------+
-| Static dashboard |
-| (backend/app/     |
-|  static/*.html,js)|
-+------------------+
-```
+Everything marked Implemented has been run against a real local cluster, not mocked, and is covered by the unit tests and the end-to-end script.
 
-The dashboard is served directly by the FastAPI backend (no separate
-frontend server, no build step) at `http://127.0.0.1:8000/`.
+## The lab
 
-## Why Kind + Calico (not the defaults)
+Hybrid infrastructure is **simulated** as zone namespaces on one Kind cluster, and this README says so rather than claiming multi-cloud:
 
-Kind's default CNI (`kindnet`) and Minikube's default CNI both **silently
-ignore NetworkPolicies** &mdash; a `DENY` policy would appear to apply
-successfully but have zero actual effect on traffic. Calico is required for
-real enforcement, which is why the cluster is created with the default CNI
-disabled and Calico installed explicitly (`cluster/kind-config.yaml` +
-`cluster/calico.yaml`).
+| Zone (namespace) | Workloads | Notes |
+|---|---|---|
+| `hx-dmz` | `web` | internet-facing |
+| `hx-app` | `api`, `auth`, `worker` | `worker` is a background job with no Service |
+| `hx-data` | `db` (PostgreSQL), `cache` (Redis) | high / medium sensitivity |
 
-## Prerequisites
+`cluster/intent.yaml` declares the seven flows the application actually needs. Everything else that is reachable counts as unintended.
 
-- Windows 10/11 with WSL2 enabled
-- Docker Desktop (WSL2 backend)
-- `kubectl` and `kind` on PATH
-- Python 3.12+
+Every pod has a small `probe` sidecar. It shares the pod's network, so a TCP check from it is exactly a check from that workload, including from PostgreSQL and Redis. Controlled testing is TCP connect checks only, and the probe engine refuses to touch any namespace that isn't labeled `heracross.io/zone`.
 
-All free and open-source; no paid cloud services are used anywhere in this
-project.
+**Why Calico:** the default CNIs of Kind and Minikube silently ignore NetworkPolicies. A DENY policy would appear to apply and have no effect at all.
+
+## How the analysis works
+
+### Risk scoring (a transparent rule table, not machine learning)
+
+Only flows that are reachable **and** not in the declared intent are scored. Each rule adds fixed points:
+
+| Rule | Points |
+|---|---|
+| Target holds high / medium sensitivity data | +3 / +2 |
+| Source is internet-facing (likeliest first foothold) | +2 |
+| Skips a zone (dmz → data) / crosses one zone boundary | +2 / +1 |
+| Target has no ingress policy | +1 |
+| Bypasses a legitimate intermediary that already reaches the target | +1 |
+
+Bands: **critical ≥ 7**, high 5–6, medium 3–4, low < 3. Example: `web → db` = 3 + 2 + 2 + 1 + 1 = 9. `api → db` is declared intent, so it is never scored.
+
+### Blast radius
+
+Treat a workload as compromised:
+
+- **Direct reach:** everything it can connect to in one hop.
+- **Potential transitive reach:** everything it could reach if each hop were compromised in turn. This is an upper bound, not a prediction.
+
+Each reachable workload is weighted by sensitivity (high 5, medium 3, low 1).
+
+Hardening `db` and `cache` cuts a compromised `web`'s direct reach from 10 to 2. The path `web → api → db` still exists, because `api → db` is legitimately needed. Segmentation contains lateral movement; it doesn't remove every path. That remaining path is where defense in depth (service identity, mTLS) would come next.
+
+### What-if simulator
+
+Heracross evaluates Kubernetes NetworkPolicy ingress semantics itself: pod isolation, podSelector and namespaceSelector (alone and combined), ipBlock with except, and ports. This lets it predict exactly which flows a proposed policy will block before it is applied. Enforcement is refused if the prediction shows any declared flow breaking.
+
+Not covered: matchExpressions, named ports, endPort, egress.
+
+### Enforcement and verification
+
+`enforce` does five things:
+1. Captures a fresh baseline, so "before" can never be stale.
+2. Applies the policy through the Kubernetes API.
+3. Waits for Calico to program the dataplane.
+4. Re-probes all 25 flows.
+5. Computes a verdict.
+
+The verdict has three parts:
+- **contained:** every flow meant to be blocked is now blocked.
+- **legitimate traffic preserved:** every declared flow that worked before still works.
+- **prediction agreement:** the share of flows where the simulator's prediction matched what was observed.
+
+Rollback restores the previous policy, or removes Heracross's own. Enforce, rollback, approve, reject and drift acknowledgement all require a named administrator.
+
+### Tamper-evident audit trail
+
+Every event is stored with `hash = sha256(previous hash + canonical event)`. Events recorded:
+- recommendation created, approved, rejected
+- probe runs, including a hash of the probe results
+- enforcement, including a hash of the exact policy
+- verdicts
+- rollbacks
+- drift alerts and resolutions
+- AI advice generated
+
+`GET /audit/verify` recomputes the chain and names the first modified or missing event.
+
+*Known limit:* truncating events from the end still leaves a valid, shorter chain. The evidence report prints the chain head at the time it was generated so this can be detected. Anchoring the head externally is future work.
+
+### Drift monitoring
+
+A background monitor (every 30 s by default; `HX_DRIFT_INTERVAL`) alerts when:
+- an enforced policy is deleted or edited outside Heracross
+- a flow that was blocked becomes reachable again
+- a new high or critical unintended flow appears
+
+It only reports. It never changes the cluster.
+
+### AI advisor (advisory only)
+
+A local model (`qwen2.5:3b` via Ollama; free, runs on the laptop GPU, no data leaves the machine) explains a recommendation and suggests a priority. Guardrails:
+- The model only receives structured facts Heracross computed.
+- Its output must match a schema.
+- Any workload it names must exist, or the answer is discarded.
+- If Ollama is unavailable, a deterministic template explanation is used, and the UI labels which one you're seeing.
+- The advisor module imports no Kubernetes or enforcement code. A unit test enforces this, so AI cannot change the cluster.
 
 ## Running it
 
+Prerequisites (all free): Windows 10/11 with WSL2, Docker Desktop, `kubectl`, `kind`, Python 3.12. Optional: [Ollama](https://ollama.com/download) with `ollama pull qwen2.5:3b`.
+
 ```powershell
-# 1. Bring up the cluster, Calico, and the Web/API/DB workloads
+# 1. Cluster + Calico + zoned lab
 .\scripts\setup.ps1
 
-# 2. Set up and run the backend
+# 2. Backend + dashboard
 cd backend
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Then open **http://127.0.0.1:8000/** in a browser.
+Open **http://127.0.0.1:8000/**. API docs are at `/docs`. Tear down with `.\scripts\teardown.ps1`.
 
-To tear the cluster down afterward: `.\scripts\teardown.ps1`
+## Demo walkthrough (for the panel)
 
-## Demo walkthrough
+1. **The problem.** KPIs show 25 of 25 pairs reachable while only 7 are needed. The graph is full of red dashed unintended flows.
+2. **Attack paths.** Click `web` (internet-facing) to simulate its compromise. It can reach `db` in one hop.
+3. **Why.** Open the `hx-data/db` recommendation. Each finding lists its rule points. `web → db` is critical 9.
+4. **Before touching anything.** The what-if shows exactly which flows will be blocked, "Safe to apply", and the projected blast-radius drop. Click **Explain** for the advisor's view.
+5. **Human in the loop.** Set *Acting as*, click **Approve**, then **Enforce**.
+6. **Measured result.** The verdict shows contained ✓, legitimate traffic preserved ✓, prediction agreement 100%. The graph and matrix update from live probes.
+7. **Evidence.** Open the evidence report. The audit trail shows every step with who did it, and **Verify chain** passes.
+8. **Tamper and drift (optional).** Run `scripts\tamper_demo.py` to show an edited event being caught (it works on a copy of the log). Then delete the policy behind Heracross's back with `kubectl delete networkpolicy heracross-harden-db -n hx-data`: the drift banner appears within about 30 s. Recover with **Roll back → Approve → Enforce**.
 
-1. Open the dashboard. The **Communication Graph** panel shows live
-   reachability between Web, API, and DB (probed in real time via the
-   Kubernetes exec API).
-2. The **Risk Findings** panel shows why `Web -> DB` is flagged (sensitive
-   target, no existing policy, bypasses the API tier) while `API -> DB` is
-   correctly not flagged.
-3. In **Recommendation & Approval**, click **Approve** on the `DENY web ->
-   db` recommendation.
-4. Click **Preview policy** to see the actual generated `NetworkPolicy`
-   YAML/JSON before anything is applied.
-5. Click **Enforce** &mdash; this calls the real Kubernetes API and creates
-   the `NetworkPolicy` in the cluster.
-6. Click **Run BEFORE test** (ideally before step 5) and **Run AFTER
-   test** (after step 5) to record the controlled connectivity check.
-7. The **Verification & Audit** panel shows the computed verdict:
-   `Risky path contained: YES`, `Legitimate traffic preserved: YES`.
+Rehearse the whole loop with assertions:
+
+```powershell
+backend\.venv\Scripts\python.exe scripts\e2e_demo.py --actor your-name
+```
+
+## Tests
+
+```powershell
+cd backend
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest -q
+```
+
+40 unit tests run without a cluster. They cover simulator semantics, risk rules and bands, blast radius, intent, policy generation, what-if, the hash chain with tampering and deletion, drift de-duplication, and advisor fallback and grounding, including the structural "AI can't touch the cluster" check.
 
 ## Project structure
 
 ```
-heracross/
-  cluster/            # Kind config, Calico manifest, workload manifests, Dockerfiles
-  backend/
-    app/
-      main.py          # FastAPI routes
-      discovery.py      # Phase 2: live cluster inventory
-      graph.py            # Phase 3: communication graph via live probes
-      risk.py               # Phase 4: rule-based risk findings
-      recommend.py           # Phase 5: recommendations
-      approval.py              # Phase 6: admin approve/reject
-      policy_gen.py              # Phase 7: NetworkPolicy generation
-      enforcement.py               # Phase 8: apply policy via Kubernetes API
-      testing.py                    # Phase 9: before/after connectivity tests
-      audit.py                       # Phase 10: audit record + verdict
-      store.py                        # SQLite persistence
-      static/                          # dashboard (HTML/CSS/vanilla JS)
-    requirements.txt
-  scripts/
-    setup.ps1           # one-command environment bring-up
-    teardown.ps1         # cluster teardown
+cluster/
+  kind-config.yaml, calico.yaml     cluster with default CNI disabled + Calico
+  intent.yaml                       declared required flows
+  manifests/                        zone namespaces and workloads
+  images/app, images/probe          generic service image, probe sidecar
+backend/app/
+  discovery.py   probe.py   snapshot.py   intent.py
+  risk.py   attack_paths.py   simulator.py   whatif.py
+  policy_gen.py   recommend.py   approval.py   enforcement.py
+  testing.py   verdict.py   audit_log.py   report.py   drift.py   advisor.py
+  store.py (SQLite)   main.py (API)   static/ (dashboard)
+backend/tests/                      unit tests
+scripts/  setup.ps1  teardown.ps1  e2e_demo.py  tamper_demo.py
 ```
 
-## Language used when describing this project
+## Wording
 
-This project demonstrates **potentially risky paths**, **potential lateral
-movement**, and **potential blast radius**, verified through **controlled
-testing** against a **simulated compromised workload**, with all mitigations
-**administrator-approved** and backed by **measurable before-and-after
-verification**. It does not claim to guarantee security, prevent all
-attacks, or eliminate lateral movement entirely &mdash; it demonstrates one
-complete, working, closed-loop instance of identify &rarr; analyze &rarr;
-recommend &rarr; approve &rarr; enforce &rarr; test &rarr; verify.
+Heracross demonstrates **potentially risky paths**, **potential lateral movement** and **potential blast radius** in a **controlled lab**, with **administrator-approved** mitigations and **measurable before-and-after verification**. It does not guarantee security, prevent all attacks, or eliminate lateral movement.

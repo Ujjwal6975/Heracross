@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -34,7 +35,7 @@ def test_each_event_links_to_the_previous_hash(temp_db):
 
 def test_editing_an_event_is_detected_at_that_event(temp_db):
     _seed()
-    with sqlite3.connect(temp_db) as conn:
+    with closing(sqlite3.connect(temp_db)) as conn, conn:
         conn.execute("UPDATE audit_events SET actor = 'someone-else' WHERE seq = 2")
     status = audit_log.verify()
     assert not status.valid
@@ -44,7 +45,7 @@ def test_editing_an_event_is_detected_at_that_event(temp_db):
 
 def test_deleting_an_event_breaks_the_link_after_it(temp_db):
     _seed()
-    with sqlite3.connect(temp_db) as conn:
+    with closing(sqlite3.connect(temp_db)) as conn, conn:
         conn.execute("DELETE FROM audit_events WHERE seq = 2")
     status = audit_log.verify()
     assert not status.valid
