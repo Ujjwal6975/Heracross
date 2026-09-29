@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Heracross</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="brand-mark">&#9673;</span>
+    <div>
+      <h1>Heracross</h1>
+      <p class="subtitle">Zero-Trust Hybrid Security Platform &mdash; namespace <code id="namespace-label">heracross-lab</code></p>
+    </div>
+  </div>
+  <button id="refresh-btn" class="btn btn-ghost">&#8635; Refresh</button>
+</header>
+
+<main>
+  <section class="panel" id="topology-panel">
+    <h2>1. Communication Graph</h2>
+    <p class="hint">Live reachability, probed from inside the pods via the Kubernetes exec API.</p>
+    <svg id="topology-svg" viewBox="0 0 640 260" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#22c55e"/>
+        </marker>
+        <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#ef4444"/>
+        </marker>
+        <marker id="arrow-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#4b5563"/>
+        </marker>
+      </defs>
+
+      <line id="edge-internet-web" x1="320" y1="20" x2="320" y2="60" class="edge edge-static" marker-end="url(#arrow-gray)"/>
+      <text x="335" y="45" class="edge-label">internet</text>
+
+      <line id="edge-web-api" x1="290" y1="95" x2="150" y2="170" class="edge" marker-end="url(#arrow-gray)"/>
+      <line id="edge-web-db"  x1="350" y1="95" x2="490" y2="170" class="edge" marker-end="url(#arrow-gray)"/>
+      <line id="edge-api-db"  x1="210" y1="200" x2="430" y2="200" class="edge" marker-end="url(#arrow-gray)"/>
+
+      <g class="node" id="node-web" transform="translate(320,80)">
+        <circle r="34"/>
+        <text dy="5">Web</text>
+      </g>
+      <g class="node" id="node-api" transform="translate(120,195)">
+        <circle r="34"/>
+        <text dy="5">API</text>
+      </g>
+      <g class="node node-sensitive" id="node-db" transform="translate(520,195)">
+        <circle r="34"/>
+        <text dy="5">DB</text>
+      </g>
+    </svg>
+    <div class="legend">
+      <span><i class="dot dot-green"></i> reachable</span>
+      <span><i class="dot dot-red"></i> blocked</span>
+      <span><i class="dot dot-gray"></i> not yet tested</span>
+      <span><i class="dot dot-sensitive"></i> sensitive target</span>
+    </div>
+  </section>
+
+  <section class="panel" id="risks-panel">
+    <h2>2. Risk Findings</h2>
+    <p class="hint">Rule-based, explainable &mdash; not machine learning, not a guess.</p>
+    <div id="risks-list" class="stack"><p class="empty">Loading&hellip;</p></div>
+  </section>
+
+  <section class="panel" id="recommendations-panel">
+    <h2>3&ndash;6. Recommendation &amp; Approval</h2>
+    <p class="hint">Heracross never enforces without an explicit administrator decision.</p>
+    <div id="recommendations-list" class="stack"><p class="empty">Loading&hellip;</p></div>
+  </section>
+
+  <section class="panel" id="policy-panel">
+    <h2>7&ndash;8. Policy &amp; Enforcement</h2>
+    <div id="policy-preview" class="code-block empty-state">Select a recommendation and click &ldquo;Preview policy&rdquo;.</div>
+  </section>
+
+  <section class="panel" id="testing-panel">
+    <h2>9. Controlled Before / After Test</h2>
+    <p class="hint">Same connectivity probe, run twice: once before enforcement, once after.</p>
+    <div class="test-controls">
+      <button id="run-before" class="btn" disabled>Run BEFORE test</button>
+      <button id="run-after" class="btn" disabled>Run AFTER test</button>
+    </div>
+    <div id="test-results"></div>
+  </section>
+
+  <section class="panel" id="audit-panel">
+    <h2>10. Verification &amp; Audit</h2>
+    <div id="audit-verdict" class="verdict-row"></div>
+    <details>
+      <summary>Full audit record (JSON)</summary>
+      <pre id="audit-json" class="code-block"></pre>
+    </details>
+  </section>
+</main>
+
+<footer>Heracross &mdash; B.Tech Major Project &mdash; UPES &mdash; controlled lab demonstration only</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
