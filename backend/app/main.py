@@ -1,10 +1,11 @@
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import audit_log, store, testing, verdict
+from app import audit_log, drift, report, store, testing, verdict
 from app.approval import approve, reject
 from app.attack_paths import blast_radius, blast_radius_all, reachability_graph, reachable_edges
 from app.discovery import build_discovery
@@ -26,7 +27,14 @@ from app.risk import assess
 from app.snapshot import get_snapshot
 from app.whatif import what_if
 
-app = FastAPI(title="Heracross")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    drift.start()
+    yield
+    drift.stop()
+
+
+app = FastAPI(title="Heracross", lifespan=lifespan)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -127,6 +135,13 @@ def get_verdict(rec_id: str):
     return verdict.compute(rec_id)
 
 
+@app.get("/recommendations/{rec_id}/report", response_class=HTMLResponse)
+def evidence_report(rec_id: str, download: bool = False):
+    html = report.render(_rec_or_404(rec_id))
+    headers = {"Content-Disposition": f'attachment; filename="heracross-{rec_id}.html"'} if download else {}
+    return HTMLResponse(html, headers=headers)
+
+
 @app.get("/audit/events", response_model=list[AuditEvent])
 def audit_events(rec_id: str | None = None):
     return audit_log.events(rec_id)
@@ -135,3 +150,18 @@ def audit_events(rec_id: str | None = None):
 @app.get("/audit/verify", response_model=ChainStatus)
 def audit_verify():
     return audit_log.verify()
+
+
+@app.get("/drift", response_model=drift.DriftStatus)
+def drift_status():
+    return drift.status()
+
+
+@app.post("/drift/check", response_model=drift.DriftStatus)
+def drift_check():
+    return drift.check_once()
+
+
+@app.post("/drift/acknowledge", response_model=drift.DriftStatus)
+def drift_acknowledge(approver: str = Approver):
+    return drift.acknowledge(approver)
