@@ -26,6 +26,9 @@ The contribution is the integration: a finding goes all the way to an administra
 | Enforce loop (baseline → apply → converge → re-probe → verdict) | ~6 s |
 | Verdict after hardening `db` | contained ✓ · legitimate traffic preserved ✓ · **prediction agreement 100% (25/25 flows)** |
 | Direct blast radius of a compromised `web`, db + cache hardened | 10 → 2 |
+| All five recommendations enforced | reachable pairs **25 → 6** (exactly the declared in-cluster flows), **0** unintended, **0** findings left, 5/5 verdicts with 100% prediction agreement |
+| Compromised `db`, `cache` or `auth` after full hardening | direct and transitive reach **0** |
+| Fresh rebuild (`teardown.ps1` then `setup.ps1`) | ~2.75 min, then `e2e_demo.py` passes |
 | AI explanation (qwen2.5:3b on the laptop's RTX 3050, via Ollama) | ~4–6 s, fully local |
 
 ## Implementation status
@@ -116,6 +119,8 @@ The verdict has three parts:
 - **contained:** every flow meant to be blocked is now blocked.
 - **legitimate traffic preserved:** every declared flow that worked before still works.
 - **prediction agreement:** the share of flows where the simulator's prediction matched what was observed.
+
+The internet → web flow can't be probed from inside a pod. With every policy enforced, it was checked separately: an HTTP request from the Kind node (outside the pod range) reached `web`, while `api → web` from inside the cluster was blocked. Calico may also permit node-to-local-pod traffic by default, so this shows the external path works; it doesn't isolate the ipBlock rule as the cause.
 
 Rollback restores the previous policy, or removes Heracross's own. Enforce, rollback, approve, reject and drift acknowledgement all require a named administrator.
 
