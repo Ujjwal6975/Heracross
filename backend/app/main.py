@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import audit_log, drift, report, store, testing, verdict
+from app import advisor, audit_log, drift, report, store, testing, verdict
 from app.approval import approve, reject
 from app.attack_paths import blast_radius, blast_radius_all, reachability_graph, reachable_edges
 from app.discovery import build_discovery
@@ -150,6 +150,17 @@ def audit_events(rec_id: str | None = None):
 @app.get("/audit/verify", response_model=ChainStatus)
 def audit_verify():
     return audit_log.verify()
+
+
+@app.get("/advisor/status", response_model=advisor.AdvisorStatus)
+def advisor_status():
+    return advisor.status()
+
+
+@app.post("/advisor/explain/{rec_id}", response_model=advisor.AdvisorResult)
+def advisor_explain(rec_id: str):
+    rec = _rec_or_404(rec_id)
+    return advisor.explain(rec, what_if(rec, get_snapshot()))
 
 
 @app.get("/drift", response_model=drift.DriftStatus)
