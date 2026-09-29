@@ -28,6 +28,7 @@ from app.models import Recommendation, WhatIf
 OLLAMA_URL = os.environ.get("HX_OLLAMA_URL", "http://127.0.0.1:11434")
 MODEL = os.environ.get("HX_OLLAMA_MODEL", "qwen2.5:3b")
 TIMEOUT_S = int(os.environ.get("HX_OLLAMA_TIMEOUT", "90"))
+KEEP_ALIVE = "30m"  # keep the model resident between explanations during a demo
 
 WORKLOAD_REF = re.compile(r"\bhx-[a-z]+/[a-z0-9-]+\b")
 
@@ -37,6 +38,7 @@ Rules:
 - Use ONLY the facts in the user message. Do not invent workloads, ports, vulnerabilities, CVEs or tools.
 - Refer to workloads exactly as written in the facts (e.g. hx-data/db).
 - Do not give commands or step-by-step attack instructions. Describe potential impact at a high level.
+- No workload is known to be compromised. Never call the sources "compromised"; describe what could happen IF one were.
 - Say "potential" rather than claiming certainty. You advise; the administrator decides.
 Reply with a JSON object with exactly these keys:
   "summary": one or two sentences,
@@ -125,6 +127,7 @@ def _ask_model(facts: dict) -> Advice:
             "model": MODEL,
             "stream": False,
             "format": "json",
+            "keep_alive": KEEP_ALIVE,
             "options": {"temperature": 0.2},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
@@ -189,13 +192,26 @@ def explain(rec: Recommendation, whatif: WhatIf) -> AdvisorResult:
             fallback_reason=f"{type(exc).__name__}: {exc}"[:300],
         )
 
-    _cache[(rec.id, facts_hash)] = result
+    # Only cache real model answers, so a recommendation explained while
+    # Ollama was down gets a proper AI answer once it comes back.
+    if result.source == "ai":
+        _cache[(rec.id, facts_hash)] = result
     audit_log.record(
         "advice_generated",
         rec_id=rec.id,
         payload={"source": result.source, "model": result.model, "facts_sha256": facts_hash, "priority": result.advice.priority},
     )
     return result
+
+
+def warm_up() -> None:
+    """Load the model into memory ahead of the first explanation. An empty
+    prompt makes Ollama load the model without generating anything. Silent
+    no-op if Ollama isn't running."""
+    try:
+        requests.post(f"{OLLAMA_URL}/api/generate", json={"model": MODEL, "prompt": "", "keep_alive": KEEP_ALIVE}, timeout=TIMEOUT_S)
+    except requests.RequestException:
+        pass
 
 
 def status() -> AdvisorStatus:

@@ -26,6 +26,7 @@ The contribution is the integration: a finding goes all the way to an administra
 | Enforce loop (baseline → apply → converge → re-probe → verdict) | ~6 s |
 | Verdict after hardening `db` | contained ✓ · legitimate traffic preserved ✓ · **prediction agreement 100% (25/25 flows)** |
 | Direct blast radius of a compromised `web`, db + cache hardened | 10 → 2 |
+| AI explanation (qwen2.5:3b on the laptop's RTX 3050, via Ollama) | ~4–6 s, fully local |
 
 ## Implementation status
 

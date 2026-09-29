@@ -79,6 +79,16 @@ def test_answer_naming_a_nonexistent_workload_is_rejected(rec_and_whatif, monkey
     assert "hx-data/payments" in result.fallback_reason
 
 
+def test_template_fallback_is_not_cached_so_ai_is_retried(rec_and_whatif, monkeypatch):
+    def down(*a, **k):
+        raise requests.ConnectionError("connection refused")
+
+    monkeypatch.setattr(advisor.requests, "post", down)
+    assert advisor.explain(*rec_and_whatif).source == "template"
+    _model_says(monkeypatch, GOOD)
+    assert advisor.explain(*rec_and_whatif).source == "ai"
+
+
 def test_malformed_model_output_is_rejected(rec_and_whatif, monkeypatch):
     _model_says(monkeypatch, "not json at all")
     assert advisor.explain(*rec_and_whatif).source == "template"

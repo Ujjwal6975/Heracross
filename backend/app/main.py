@@ -1,3 +1,4 @@
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from app.whatif import what_if
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     drift.start()
+    threading.Thread(target=advisor.warm_up, name="heracross-advisor-warmup", daemon=True).start()
     yield
     drift.stop()
 
