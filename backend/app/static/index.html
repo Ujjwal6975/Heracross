@@ -12,95 +12,109 @@
     <span class="brand-mark">&#9673;</span>
     <div>
       <h1>Heracross</h1>
-      <p class="subtitle">Zero-Trust Hybrid Security Platform &mdash; namespace <code id="namespace-label">heracross-lab</code></p>
+      <p class="subtitle">Zero-trust closed loop for hybrid Kubernetes &middot; <span id="probe-meta">probing&hellip;</span></p>
     </div>
   </div>
-  <button id="refresh-btn" class="btn btn-ghost">&#8635; Refresh</button>
+  <div class="header-right">
+    <span id="chain-badge" class="badge-lg">audit chain &hellip;</span>
+    <span id="ai-badge" class="badge-lg">AI &hellip;</span>
+    <label class="actor">Acting as <input id="actor" value="admin" spellcheck="false" /></label>
+    <button id="refresh-btn" class="btn btn-ghost">&#8635; Re-probe</button>
+  </div>
 </header>
 
+<div id="drift-banner" class="drift-banner" hidden></div>
+
 <main>
-  <section class="panel" id="topology-panel">
-    <h2>1. Communication Graph</h2>
-    <p class="hint">Live reachability, probed from inside the pods via the Kubernetes exec API.</p>
-    <svg id="topology-svg" viewBox="0 0 640 260" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M0,0 L10,5 L0,10 z" fill="#22c55e"/>
-        </marker>
-        <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M0,0 L10,5 L0,10 z" fill="#ef4444"/>
-        </marker>
-        <marker id="arrow-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M0,0 L10,5 L0,10 z" fill="#4b5563"/>
-        </marker>
-      </defs>
+  <section class="kpis" id="kpis"></section>
 
-      <line id="edge-internet-web" x1="320" y1="20" x2="320" y2="60" class="edge edge-static" marker-end="url(#arrow-gray)"/>
-      <text x="335" y="45" class="edge-label">internet</text>
-
-      <line id="edge-web-api" x1="290" y1="95" x2="150" y2="170" class="edge" marker-end="url(#arrow-gray)"/>
-      <line id="edge-web-db"  x1="350" y1="95" x2="490" y2="170" class="edge" marker-end="url(#arrow-gray)"/>
-      <line id="edge-api-db"  x1="210" y1="200" x2="430" y2="200" class="edge" marker-end="url(#arrow-gray)"/>
-
-      <g class="node" id="node-web" transform="translate(320,80)">
-        <circle r="34"/>
-        <text dy="5">Web</text>
-      </g>
-      <g class="node" id="node-api" transform="translate(120,195)">
-        <circle r="34"/>
-        <text dy="5">API</text>
-      </g>
-      <g class="node node-sensitive" id="node-db" transform="translate(520,195)">
-        <circle r="34"/>
-        <text dy="5">DB</text>
-      </g>
-    </svg>
+  <section class="panel span-2" id="topology-panel">
+    <div class="panel-head">
+      <div>
+        <h2>Communication graph</h2>
+        <p class="hint">Live TCP reachability probed from inside each pod. Columns are zones (hybrid layout simulated as namespaces).</p>
+      </div>
+      <label class="toggle"><input type="checkbox" id="show-denied" checked /> show denied flows</label>
+    </div>
+    <svg id="topology" viewBox="0 0 820 440" xmlns="http://www.w3.org/2000/svg"></svg>
     <div class="legend">
-      <span><i class="dot dot-green"></i> reachable</span>
-      <span><i class="dot dot-red"></i> blocked</span>
-      <span><i class="dot dot-gray"></i> not yet tested</span>
-      <span><i class="dot dot-sensitive"></i> sensitive target</span>
+      <span><i class="line l-green"></i> intended &amp; reachable</span>
+      <span><i class="line l-red"></i> unintended &amp; reachable</span>
+      <span><i class="line l-gray"></i> denied</span>
+      <span><i class="dot d-high"></i> high sensitivity</span>
+      <span><i class="dot d-medium"></i> medium sensitivity</span>
+      <span><i class="dot d-exposed"></i> internet-facing</span>
     </div>
   </section>
 
-  <section class="panel" id="risks-panel">
-    <h2>2. Risk Findings</h2>
-    <p class="hint">Rule-based, explainable &mdash; not machine learning, not a guess.</p>
-    <div id="risks-list" class="stack"><p class="empty">Loading&hellip;</p></div>
+  <section class="panel" id="explorer-panel">
+    <h2>Attack-path explorer</h2>
+    <p class="hint">Simulate a compromised workload: what could it reach?</p>
+    <select id="compromise-select"><option value="">&mdash; pick a workload &mdash;</option></select>
+    <div id="explorer-body"><p class="empty">Pick a workload to see its potential blast radius.</p></div>
   </section>
 
-  <section class="panel" id="recommendations-panel">
-    <h2>3&ndash;6. Recommendation &amp; Approval</h2>
-    <p class="hint">Heracross never enforces without an explicit administrator decision.</p>
-    <div id="recommendations-list" class="stack"><p class="empty">Loading&hellip;</p></div>
-  </section>
-
-  <section class="panel" id="policy-panel">
-    <h2>7&ndash;8. Policy &amp; Enforcement</h2>
-    <div id="policy-preview" class="code-block empty-state">Select a recommendation and click &ldquo;Preview policy&rdquo;.</div>
-  </section>
-
-  <section class="panel" id="testing-panel">
-    <h2>9. Controlled Before / After Test</h2>
-    <p class="hint">Same connectivity probe, run twice: once before enforcement, once after.</p>
-    <div class="test-controls">
-      <button id="run-before" class="btn" disabled>Run BEFORE test</button>
-      <button id="run-after" class="btn" disabled>Run AFTER test</button>
+  <section class="panel" id="matrix-panel">
+    <h2>Intent vs observed</h2>
+    <p class="hint">Rows can connect to columns? Declared intent compared with what the probes actually saw.</p>
+    <div id="matrix" class="matrix-wrap"></div>
+    <div class="legend small">
+      <span><i class="cell c-ok"></i> intended, reachable</span>
+      <span><i class="cell c-risk"></i> unintended, reachable</span>
+      <span><i class="cell c-broken"></i> intended, blocked</span>
+      <span><i class="cell c-denied"></i> denied</span>
     </div>
-    <div id="test-results"></div>
   </section>
 
-  <section class="panel" id="audit-panel">
-    <h2>10. Verification &amp; Audit</h2>
-    <div id="audit-verdict" class="verdict-row"></div>
-    <details>
-      <summary>Full audit record (JSON)</summary>
-      <pre id="audit-json" class="code-block"></pre>
-    </details>
+  <section class="panel span-2" id="recs-panel">
+    <h2>Recommendations</h2>
+    <p class="hint">One least-privilege ingress policy per exposed workload. Nothing is enforced without an administrator's approval.</p>
+    <div id="recs" class="recs"></div>
+  </section>
+
+  <section class="panel span-2" id="workbench" hidden>
+    <div class="panel-head">
+      <div>
+        <h2 id="wb-title">Workbench</h2>
+        <p class="hint" id="wb-subtitle"></p>
+      </div>
+      <div class="wb-actions" id="wb-actions"></div>
+    </div>
+    <div id="wb-progress" class="progress" hidden></div>
+    <div class="wb-grid">
+      <div class="wb-col">
+        <h3>Findings</h3>
+        <div id="wb-findings"></div>
+        <h3>What-if simulation</h3>
+        <div id="wb-whatif"></div>
+      </div>
+      <div class="wb-col">
+        <h3>Advisor <span id="wb-ai-source" class="chip"></span></h3>
+        <div id="wb-advice"><button class="btn btn-ghost btn-sm" id="wb-advice-btn">Explain this recommendation</button></div>
+        <h3>Verification</h3>
+        <div id="wb-verdict"></div>
+        <details>
+          <summary>Generated NetworkPolicy</summary>
+          <pre id="wb-policy" class="code"></pre>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel span-2" id="audit-panel">
+    <div class="panel-head">
+      <div>
+        <h2>Tamper-evident audit trail</h2>
+        <p class="hint">Each event is hashed together with the previous one; editing or deleting any event breaks the chain from that point.</p>
+      </div>
+      <button id="verify-btn" class="btn btn-ghost btn-sm">Verify chain</button>
+    </div>
+    <div id="audit-verify" class="verify-row"></div>
+    <div id="audit-events" class="timeline"></div>
   </section>
 </main>
 
-<footer>Heracross &mdash; B.Tech Major Project &mdash; UPES &mdash; controlled lab demonstration only</footer>
+<footer>Heracross &mdash; B.Tech Major Project, UPES &mdash; controlled lab demonstration; potential risks and blast radius, not guarantees</footer>
 
 <script src="/static/app.js"></script>
 </body>
