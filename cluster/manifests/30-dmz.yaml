@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: hx-dmz
+  labels:
+    app: web
+    heracross.io/exposure: internet
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+        heracross.io/exposure: internet
+    spec:
+      containers:
+        - name: app
+          image: heracross-app:dev
+          imagePullPolicy: Never
+          env:
+            - name: SERVICE_NAME
+              value: web
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            exec:
+              command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {memory: 192Mi}
+        - name: probe
+          image: heracross-probe:dev
+          imagePullPolicy: Never
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {memory: 32Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: hx-dmz
+spec:
+  selector:
+    app: web
+  ports:
+    - port: 8000
+      targetPort: 8000

@@ -1,0 +1,13 @@
+# Declared intent: the flows this application actually needs. Heracross
+# treats every reachable flow NOT listed here as unintended, scores it, and
+# builds least-privilege ingress policies that allow exactly these.
+# Workloads are written as <namespace>/<app>; "internet" means traffic from
+# outside the cluster.
+flows:
+  - {from: internet,      to: hx-dmz/web,    port: 8000}
+  - {from: hx-dmz/web,    to: hx-app/api,    port: 8000}
+  - {from: hx-dmz/web,    to: hx-app/auth,   port: 8000}
+  - {from: hx-app/api,    to: hx-app/auth,   port: 8000}
+  - {from: hx-app/api,    to: hx-data/db,    port: 5432}
+  - {from: hx-app/api,    to: hx-data/cache, port: 6379}
+  - {from: hx-app/worker, to: hx-data/db,    port: 5432}

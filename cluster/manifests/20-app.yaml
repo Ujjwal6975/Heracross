@@ -1,0 +1,147 @@
+# Readiness probes are exec-based on purpose: kubelet health checks then never
+# depend on network reachability, so tightening ingress can't make pods flap.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: hx-app
+  labels:
+    app: api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - name: app
+          image: heracross-app:dev
+          imagePullPolicy: Never
+          env:
+            - name: SERVICE_NAME
+              value: api
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            exec:
+              command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {memory: 192Mi}
+        - name: probe
+          image: heracross-probe:dev
+          imagePullPolicy: Never
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {memory: 32Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: hx-app
+spec:
+  selector:
+    app: api
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth
+  namespace: hx-app
+  labels:
+    app: auth
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: auth
+  template:
+    metadata:
+      labels:
+        app: auth
+    spec:
+      containers:
+        - name: app
+          image: heracross-app:dev
+          imagePullPolicy: Never
+          env:
+            - name: SERVICE_NAME
+              value: auth
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            exec:
+              command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {memory: 192Mi}
+        - name: probe
+          image: heracross-probe:dev
+          imagePullPolicy: Never
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {memory: 32Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth
+  namespace: hx-app
+spec:
+  selector:
+    app: auth
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+# Background job: talks to the database but exposes nothing, so no Service.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: hx-app
+  labels:
+    app: worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      containers:
+        - name: app
+          image: heracross-app:dev
+          imagePullPolicy: Never
+          env:
+            - name: SERVICE_NAME
+              value: worker
+          readinessProbe:
+            exec:
+              command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {memory: 192Mi}
+        - name: probe
+          image: heracross-probe:dev
+          imagePullPolicy: Never
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {memory: 32Mi}

@@ -1,0 +1,26 @@
+# Zones model the hybrid layout on one cluster: an internet-facing DMZ, an
+# application tier, and a data tier. zone-order lets Heracross tell when a
+# flow skips a tier (dmz -> data).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hx-dmz
+  labels:
+    heracross.io/zone: dmz
+    heracross.io/zone-order: "1"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hx-app
+  labels:
+    heracross.io/zone: app
+    heracross.io/zone-order: "2"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hx-data
+  labels:
+    heracross.io/zone: data
+    heracross.io/zone-order: "3"
