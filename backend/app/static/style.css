@@ -64,6 +64,18 @@ header h1 { margin: 0; font-size: 1.25rem; letter-spacing: .02em; }
   font: inherit;
 }
 
+.error-banner {
+  margin: 1.25rem 1.75rem 0;
+  padding: 1.1rem 1.3rem;
+  border-radius: 10px;
+  background: rgba(245,158,11,.1);
+  border: 1px solid rgba(245,158,11,.55);
+  color: #fde68a;
+  font-size: .9rem;
+}
+.error-banner strong { color: var(--amber); font-size: 1rem; }
+.error-banner code { background: #0b0d12; padding: .1rem .35rem; border-radius: 4px; color: var(--text); }
+
 .drift-banner {
   margin: 0;
   padding: .7rem 1.75rem;

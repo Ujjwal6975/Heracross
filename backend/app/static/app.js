@@ -19,7 +19,12 @@ const short = (id) => (id === "internet" ? "internet" : id.split("/")[1]);
 const actor = () => $("actor").value.trim();
 
 async function api(path, options = {}) {
-  const res = await fetch(path, options);
+  let res;
+  try {
+    res = await fetch(path, options);
+  } catch (_) {
+    throw new Error("Can't reach the Heracross backend. Start it with scripts\\start.ps1 and keep that window open.");
+  }
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
     try {
@@ -74,7 +79,7 @@ const R = 25;
 function layout() {
   const zones = state.snapshot.discovery.zones;
   const pos = { internet: { x: 62, y: H / 2 } };
-  const colX = (i) => 235 + i * ((W - 300) / Math.max(1, zones.length - 1));
+  const colX = (i) => 235 + i * ((W - 330) / Math.max(1, zones.length - 1));
   zones.forEach((z, i) => {
     const members = state.snapshot.discovery.workloads.filter((w) => w.namespace === z.namespace).sort((a, b) => a.name.localeCompare(b.name));
     const top = 70;
@@ -473,6 +478,28 @@ async function loadAll(refresh = false) {
   await Promise.all([loadAudit(), loadDrift()]);
 }
 
+// A failed load used to leave the page silently empty. Say what's wrong and
+// keep retrying, so the dashboard recovers by itself once the cluster is up.
+const RETRY_MS = 10000;
+
+function showLoadError(message) {
+  $("probe-meta").textContent = "not connected";
+  const banner = $("error-banner");
+  banner.hidden = false;
+  banner.innerHTML = `<strong>No data yet.</strong> ${esc(message)}<br>
+    <span class="hint">Retrying automatically every ${RETRY_MS / 1000} seconds…</span>`;
+}
+
+async function boot() {
+  try {
+    await loadAll();
+    $("error-banner").hidden = true;
+  } catch (e) {
+    showLoadError(e.message);
+    setTimeout(boot, RETRY_MS);
+  }
+}
+
 function init() {
   try {
     const saved = localStorage.getItem("hx-actor");
@@ -483,11 +510,15 @@ function init() {
       localStorage.setItem("hx-actor", actor());
     } catch (_) {}
   });
-  $("refresh-btn").addEventListener("click", () => loadAll(true).catch((e) => alert(e.message)));
+  $("refresh-btn").addEventListener("click", () =>
+    loadAll(true)
+      .then(() => ($("error-banner").hidden = true))
+      .catch((e) => showLoadError(e.message))
+  );
   $("show-denied").addEventListener("change", renderTopology);
   $("compromise-select").addEventListener("change", (e) => selectCompromise(e.target.value).catch((err) => alert(err.message)));
   $("verify-btn").addEventListener("click", () => loadAudit().catch((e) => alert(e.message)));
-  loadAll().catch((e) => ($("probe-meta").textContent = `error: ${e.message}`));
+  boot();
   loadAdvisorStatus().catch(() => {});
   setInterval(() => loadDrift(), 15000);
   setInterval(() => loadAdvisorStatus().catch(() => {}), 60000);

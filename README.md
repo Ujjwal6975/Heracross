@@ -161,18 +161,17 @@ A local model (`qwen2.5:3b` via Ollama; free, runs on the laptop GPU, no data le
 
 Prerequisites (all free): Windows 10/11 with WSL2, Docker Desktop, `kubectl`, `kind`, Python 3.12. Optional: [Ollama](https://ollama.com/download) with `ollama pull qwen2.5:3b`.
 
-```powershell
-# 1. Cluster + Calico + zoned lab
-.\scripts\setup.ps1
+**One command** (from `D:\Projects\heracross`):
 
-# 2. Backend + dashboard
-cd backend
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```powershell
+.\scripts\start.ps1
 ```
 
-Open **http://127.0.0.1:8000/**. API docs are at `/docs`. Tear down with `.\scripts\teardown.ps1`.
+It starts Docker Desktop if needed, builds the lab on first run (about 3 min) or waits for it to be ready, sets up the Python environment the first time, starts the backend, and opens **http://127.0.0.1:8000/** in your browser. Keep that window open while you use Heracross; Ctrl+C stops it. API docs are at `/docs`.
+
+If the dashboard can't get data, for example because Docker isn't running, it shows a banner saying so and retries every 10 s. It never just sits empty. Open it at `http://127.0.0.1:8000/`, not by double-clicking `index.html`, which can't reach the backend.
+
+Other scripts: `.\scripts\setup.ps1` rebuilds the lab from scratch; `.\scripts\teardown.ps1` deletes it.
 
 ## Demo walkthrough (for the panel)
 

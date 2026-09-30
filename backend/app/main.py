@@ -2,9 +2,11 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse
+import urllib3
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from kubernetes.config import ConfigException
 
 from app import advisor, audit_log, drift, report, store, testing, verdict
 from app.approval import approve, reject
@@ -37,6 +39,28 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Heracross", lifespan=lifespan)
+
+CLUSTER_DOWN = (
+    "Can't reach the Kubernetes cluster. Make sure Docker Desktop is running, "
+    "then start everything with scripts\\start.ps1."
+)
+
+
+@app.exception_handler(urllib3.exceptions.HTTPError)
+@app.exception_handler(ConfigException)
+async def cluster_unreachable(_request: Request, _exc: Exception):
+    return JSONResponse(status_code=503, content={"detail": CLUSTER_DOWN})
+
+
+@app.middleware("http")
+async def revalidate_dashboard(request: Request, call_next):
+    """Browsers otherwise cache app.js heuristically, and a stale script next
+    to a newer index.html renders an empty page after an update."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
