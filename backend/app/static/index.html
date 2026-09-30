@@ -67,6 +67,18 @@
     </div>
   </section>
 
+  <section class="panel span-2" id="adversary-panel">
+    <div class="panel-head">
+      <div>
+        <h2>Adversary view &mdash; live lateral-movement recon</h2>
+        <p class="hint">A simulated foothold on a compromised <code>web</code> scans what it can still reach. Enforce a policy, run it again, and watch the path close. Controlled lab, reachability only.</p>
+      </div>
+      <button id="attack-btn" class="btn btn-attack">&#9654; Launch recon from compromised web</button>
+    </div>
+    <div id="attack-summary" class="attack-summary"></div>
+    <div id="attack-timeline" class="attack-timeline"><p class="empty">No recon run yet. Click launch to see what a compromised web workload can reach right now.</p></div>
+  </section>
+
   <section class="panel span-2" id="recs-panel">
     <h2>Recommendations</h2>
     <p class="hint">One least-privilege ingress policy per exposed workload. Nothing is enforced without an administrator's approval.</p>

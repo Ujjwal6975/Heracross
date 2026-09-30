@@ -475,7 +475,95 @@ async function loadAll(refresh = false) {
   renderRecs();
   if (state.compromise) await selectCompromise(state.compromise);
   else renderTopology();
-  await Promise.all([loadAudit(), loadDrift()]);
+  await Promise.all([loadAudit(), loadDrift(), loadLastAttack()]);
+}
+
+async function loadLastAttack() {
+  try {
+    renderLastAttack(await api("/attack/last"));
+  } catch (_) {}
+}
+
+// ---------- adversary view ----------
+let attackSource = null;
+
+function attackRow(a) {
+  const sensCls = a.sensitivity === "high" ? "sens-high" : a.sensitivity === "medium" ? "sens-medium" : "";
+  const sens = a.sensitivity !== "low" ? ` &middot; <span class="${sensCls}">${esc(a.sensitivity)}</span>` : "";
+  const dot = a.reached ? '<span style="color:var(--red)">&#9679;</span>' : '<span style="color:var(--green)">&#9679;</span>';
+  return `<div class="attack-row ${a.reached ? "reached" : "blocked"}">
+      <span class="icon">${dot}</span>
+      <span class="who">${esc(short(a.target))} <span class="zone">${esc(a.zone)}${sens}</span></span>
+      <span class="port">:${a.port}</span>
+      <span class="detail">${esc(a.detail)}</span>
+      <span class="${a.reached ? "verdict-reached" : "verdict-blocked"}">${a.reached ? "REACHED" : "BLOCKED"}</span>
+    </div>`;
+}
+
+function renderAttackSummary(s) {
+  const el = $("attack-summary");
+  if (s.sensitive_reached.length) {
+    el.innerHTML = `<span class="pill-reached">Foothold reached ${s.reached} of ${s.total} services</span>, including sensitive: ${s.sensitive_reached.map((t) => esc(short(t))).join(", ")}. Enforce the matching recommendation and run again.`;
+  } else if (s.reached > 0) {
+    el.innerHTML = `<span class="pill-reached">Foothold reached ${s.reached} of ${s.total} services</span>, but no sensitive data services. Keep hardening.`;
+  } else {
+    el.innerHTML = `<span class="pill-contained">Contained.</span> The compromised foothold reached none of the ${s.total} scanned services.`;
+  }
+}
+
+function renderLastAttack(run) {
+  if (!run) return;
+  $("attack-timeline").innerHTML = run.attempts.map(attackRow).join("");
+  renderAttackSummary({ total: run.total, reached: run.reached, sensitive_reached: run.sensitive_reached });
+}
+
+function launchAttack() {
+  if (attackSource) attackSource.close();
+  const btn = $("attack-btn");
+  btn.disabled = true;
+  btn.classList.add("running");
+  btn.innerHTML = "Scanning&hellip;";
+  $("attack-summary").innerHTML = "";
+  $("attack-timeline").innerHTML = `<div class="attack-scanning">Recon in progress from the compromised web foothold</div>`;
+  let first = true;
+
+  attackSource = new EventSource("/attack/stream");
+  attackSource.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.event === "attempt") {
+      if (first) {
+        $("attack-timeline").innerHTML = "";
+        first = false;
+      }
+      $("attack-timeline").insertAdjacentHTML("beforeend", attackRow(msg));
+    } else if (msg.event === "summary") {
+      renderAttackSummary(msg);
+      finishAttack();
+      loadAudit();
+    } else if (msg.event === "error") {
+      $("attack-timeline").innerHTML = `<p class="empty">${esc(msg.detail)}</p>`;
+      finishAttack();
+    }
+  };
+  attackSource.onerror = () => {
+    // EventSource fires onerror when the finite stream closes normally too;
+    // only surface it if we never got a summary.
+    if (btn.disabled && first) {
+      $("attack-timeline").innerHTML = `<p class="empty">Couldn't reach the recon stream. Is the backend running?</p>`;
+    }
+    finishAttack();
+  };
+}
+
+function finishAttack() {
+  if (attackSource) {
+    attackSource.close();
+    attackSource = null;
+  }
+  const btn = $("attack-btn");
+  btn.disabled = false;
+  btn.classList.remove("running");
+  btn.innerHTML = "&#9654; Launch recon from compromised web";
 }
 
 // A failed load used to leave the page silently empty. Say what's wrong and
@@ -518,6 +606,7 @@ function init() {
   $("show-denied").addEventListener("change", renderTopology);
   $("compromise-select").addEventListener("change", (e) => selectCompromise(e.target.value).catch((err) => alert(err.message)));
   $("verify-btn").addEventListener("click", () => loadAudit().catch((e) => alert(e.message)));
+  $("attack-btn").addEventListener("click", launchAttack);
   boot();
   loadAdvisorStatus().catch(() => {});
   setInterval(() => loadDrift(), 15000);

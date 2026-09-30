@@ -55,12 +55,16 @@ docker build -q -t heracross-app:dev "$root\cluster\images\app"
 Assert-Ok "build heracross-app"
 docker build -q -t heracross-probe:dev "$root\cluster\images\probe"
 Assert-Ok "build heracross-probe"
+docker build -q -t heracross-attacker:dev "$root\cluster\images\attacker"
+Assert-Ok "build heracross-attacker"
 
 Write-Host "==> Loading images into the Kind cluster" -ForegroundColor Cyan
 kind load docker-image heracross-app:dev --name heracross
 Assert-Ok "load heracross-app"
 kind load docker-image heracross-probe:dev --name heracross
 Assert-Ok "load heracross-probe"
+kind load docker-image heracross-attacker:dev --name heracross
+Assert-Ok "load heracross-attacker"
 
 Write-Host "==> Removing the v1 single-namespace lab if present" -ForegroundColor Cyan
 kubectl delete namespace heracross-lab --ignore-not-found

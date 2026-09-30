@@ -2,18 +2,21 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import json
+
 import urllib3
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from kubernetes.config import ConfigException
 
-from app import advisor, audit_log, drift, report, store, testing, verdict
+from app import advisor, attack, audit_log, drift, report, store, testing, verdict
 from app.approval import approve, reject
 from app.attack_paths import blast_radius, blast_radius_all, reachability_graph, reachable_edges
 from app.discovery import build_discovery
 from app.enforcement import enforce, rollback
 from app.models import (
+    AttackRun,
     AuditEvent,
     BlastRadius,
     ChainStatus,
@@ -166,6 +169,26 @@ def evidence_report(rec_id: str, download: bool = False):
     html = report.render(_rec_or_404(rec_id))
     headers = {"Content-Disposition": f'attachment; filename="heracross-{rec_id}.html"'} if download else {}
     return HTMLResponse(html, headers=headers)
+
+
+@app.get("/attack/stream")
+def attack_stream():
+    """Server-Sent Events: one message per recon attempt as it completes,
+    then a summary. Lets the dashboard fill the attack timeline live."""
+
+    def gen():
+        try:
+            for msg in attack.run_recon_stream():
+                yield f"data: {json.dumps(msg)}\n\n"
+        except (urllib3.exceptions.HTTPError, ConfigException):
+            yield f"data: {json.dumps({'event': 'error', 'detail': CLUSTER_DOWN})}\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/attack/last", response_model=AttackRun | None)
+def attack_last():
+    return attack.last_run()
 
 
 @app.get("/audit/events", response_model=list[AuditEvent])

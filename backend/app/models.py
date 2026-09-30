@@ -223,3 +223,25 @@ class ChainStatus(BaseModel):
     head: str
     first_bad_seq: Optional[int]
     reason: str
+
+
+class AttackAttempt(BaseModel):
+    target: str  # workload id, e.g. "hx-data/db"
+    service: str
+    port: int
+    zone: str
+    sensitivity: str
+    state: str  # open | filtered | closed | error
+    reached: bool
+    ms: int
+    detail: str
+
+
+class AttackRun(BaseModel):
+    foothold: str
+    started_at: str
+    finished_at: str
+    attempts: list[AttackAttempt]
+    total: int
+    reached: int
+    sensitive_reached: list[str]

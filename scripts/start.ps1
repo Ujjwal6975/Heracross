@@ -3,12 +3,21 @@
   One command to run Heracross: makes sure Docker Desktop and the lab cluster
   are up, starts the backend, and opens the dashboard in your browser.
 
+.PARAMETER BindAll
+  Bind the backend to 0.0.0.0 instead of 127.0.0.1, so another machine (e.g. a
+  Kali VM) can open the dashboard at http://<this-host-ip>:8000/. Only use this
+  on a trusted lab network: it exposes the approve/enforce controls to anyone
+  who can reach the port.
+
 .USAGE
   From D:\Projects\heracross:   .\scripts\start.ps1
+  For the Kali demo:            .\scripts\start.ps1 -BindAll
   Keep this window open while you use Heracross; Ctrl+C stops it.
 #>
+param([switch]$BindAll)
 
 $ErrorActionPreference = "Continue"
+$bindHost = if ($BindAll) { "0.0.0.0" } else { "127.0.0.1" }
 $root = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $root "backend"
 $url = "http://127.0.0.1:8000/"
@@ -80,5 +89,6 @@ Start-Job -ArgumentList $url {
 
 Write-Host ""
 Write-Host "==> Starting Heracross at $url  (keep this window open; Ctrl+C to stop)" -ForegroundColor Green
+if ($BindAll) { Write-Host "    (bound to 0.0.0.0 — reachable from other machines on this network)" -ForegroundColor Yellow }
 Set-Location $backend
-& ".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+& ".venv\Scripts\python.exe" -m uvicorn app.main:app --host $bindHost --port 8000

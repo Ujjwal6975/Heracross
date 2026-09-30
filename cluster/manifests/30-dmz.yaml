@@ -40,6 +40,15 @@ spec:
           resources:
             requests: {cpu: 5m, memory: 8Mi}
             limits: {memory: 32Mi}
+        # Simulated adversary foothold: represents "web is compromised". Shares
+        # web's network namespace, so recon from here has web's identity and is
+        # governed by the same NetworkPolicies. Lab demonstration only.
+        - name: attacker
+          image: heracross-attacker:dev
+          imagePullPolicy: Never
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {memory: 48Mi}
 ---
 apiVersion: v1
 kind: Service

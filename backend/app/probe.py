@@ -14,7 +14,7 @@ class OutOfScopeError(RuntimeError):
     pass
 
 
-def _exec_in_pod(namespace: str, pod_name: str, command: list[str], timeout: int) -> tuple[bool, str]:
+def _exec_in_pod(namespace: str, pod_name: str, command: list[str], timeout: int, container: str = PROBE_CONTAINER) -> tuple[bool, str]:
     # kubernetes.stream.stream() temporarily monkey-patches its ApiClient's
     # .request method to route through a websocket handshake. Sharing the
     # cached CoreV1Api here lets that patch leak into other threads' plain
@@ -24,7 +24,7 @@ def _exec_in_pod(namespace: str, pod_name: str, command: list[str], timeout: int
         core_api.connect_get_namespaced_pod_exec,
         pod_name,
         namespace,
-        container=PROBE_CONTAINER,
+        container=container,
         command=command,
         stderr=True,
         stdin=False,

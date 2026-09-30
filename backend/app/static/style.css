@@ -64,6 +64,43 @@ header h1 { margin: 0; font-size: 1.25rem; letter-spacing: .02em; }
   font: inherit;
 }
 
+/* adversary view */
+/* .btn base is defined later in the file, so match specificity to win */
+.btn.btn-attack { background: #b91c1c; white-space: nowrap; }
+.btn.btn-attack:hover { filter: brightness(1.12); }
+.btn.btn-attack.running { background: #7f1d1d; }
+.attack-summary { margin: .2rem 0 .8rem; font-size: .85rem; min-height: 1.2rem; }
+.attack-summary .pill-reached { color: var(--red); font-weight: 600; }
+.attack-summary .pill-contained { color: var(--green); font-weight: 600; }
+.attack-timeline { display: flex; flex-direction: column; gap: .4rem; }
+.attack-row {
+  display: grid;
+  grid-template-columns: 1.7rem 12rem 4.5rem 1fr 5rem;
+  gap: .7rem;
+  align-items: center;
+  padding: .45rem .7rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel-2);
+  font-size: .83rem;
+  animation: attack-in .25s ease;
+}
+@keyframes attack-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.attack-row.reached { border-left: 3px solid var(--red); }
+.attack-row.blocked { border-left: 3px solid var(--green); }
+.attack-row .icon { font-size: 1rem; text-align: center; }
+.attack-row .who { font-family: var(--mono); }
+.attack-row .who .zone { color: var(--dim); font-size: .74rem; }
+.attack-row .port { font-family: var(--mono); color: var(--dim); }
+.attack-row .verdict-reached { color: var(--red); font-weight: 700; letter-spacing: .03em; }
+.attack-row .verdict-blocked { color: var(--green); font-weight: 700; letter-spacing: .03em; }
+.attack-row .detail { color: var(--dim); font-size: .78rem; }
+.attack-row .sens-high { color: var(--amber); }
+.attack-row .sens-medium { color: var(--yellow); }
+.attack-scanning { color: var(--dim); font-size: .82rem; padding: .3rem .2rem; }
+.attack-scanning::after { content: "▍"; animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
 .error-banner {
   margin: 1.25rem 1.75rem 0;
   padding: 1.1rem 1.3rem;

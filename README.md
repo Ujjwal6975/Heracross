@@ -50,6 +50,8 @@ The contribution is the integration: a finding goes all the way to an administra
 | Per-recommendation HTML evidence report | Implemented |
 | Continuous drift monitoring | Implemented |
 | Advisory AI explanations (local Ollama) with grounding checks and fallback | Implemented |
+| Adversary view: live in-cluster recon (nmap) streamed to the dashboard, deflected by enforcement | Implemented |
+| Kali VM as attacker console (bridged/NAT), scanning the exposed entry point | Implemented (scripts + docs) |
 | Dashboard | Implemented |
 | Real multi-cloud / multi-cluster | **Not built.** Hybrid is represented by zone namespaces on one cluster |
 | Observed production traffic (flow logs, eBPF) | **Not built.** Reachability comes from controlled probes |
@@ -157,6 +159,24 @@ A local model (`qwen2.5:3b` via Ollama; free, runs on the laptop GPU, no data le
 - If Ollama is unavailable, a deterministic template explanation is used, and the UI labels which one you're seeing.
 - The advisor module imports no Kubernetes or enforcement code. A unit test enforces this, so AI cannot change the cluster.
 
+### Adversary view — live lateral-movement recon
+
+The dashboard's **Adversary view** shows the attacker's side of the story. An `attacker` sidecar in the `web` pod represents a compromised web server; on demand it runs `nmap` reconnaissance against the other services and streams each result to the dashboard live (target, port, REACHED / BLOCKED). This is the mirror of the defensive probe: same TCP-reachability idea, reachability-only, read-only, in the controlled lab — no exploitation, credentials or exfiltration.
+
+The point is the **before/after**: at baseline the compromised `web` reaches `db` and `cache`; after the admin approves and enforces the `db` policy, the same recon shows `db` as BLOCKED ("packets dropped — segmented") while intended paths stay open. Deflection stays **human-in-the-loop** — the recon never changes anything; only an approved enforcement does. Every recon run is recorded in the audit chain (`attack_recon`).
+
+**What NetworkPolicy does and does not govern (important, stated honestly):** NetworkPolicy controls traffic *inside* the cluster. The deflected attack above is genuine in-cluster lateral movement, which is exactly what a segmentation policy contains. Traffic that enters through `kubectl port-forward` from an outside machine is proxied via the API server and **bypasses NetworkPolicy**, so it is not a valid way to show deflection.
+
+### Attacking from a Kali VM
+
+You can drive the demo from a real attacker machine (Kali in VirtualBox):
+
+1. **Reach the host.** Give the Kali VM a **bridged** network adapter (it gets a LAN IP and reaches the Windows host by the host's IP), or use **NAT** (the host is reachable from the guest at `10.0.2.2`).
+2. **Open the dashboard from Kali:** run `.\scripts\start.ps1 -BindAll` on Windows, then browse to `http://<windows-host-ip>:8000/` in Kali and drive the whole demo (launch recon, approve, enforce, watch `db` close). `-BindAll` exposes the approve/enforce controls to the network, so only do it on a trusted lab network.
+3. **Scan the entry point from Kali:** run `.\scripts\expose.ps1` on Windows (publishes the `web` app on host port 8080), then from Kali `nmap -Pn -p 8080 <windows-host-ip>` shows the intended public door is open, while `db`/`cache` are not reachable from outside at all.
+
+Honest scoping for the panel: the Kali VM demonstrates the *external attacker reaching only the intended entry point*. The **deflection** — a policy defeating an attack — is shown on the in-cluster lateral movement in the Adversary view, because that is the traffic NetworkPolicy actually governs. Reaching the app from Kali over port-forward is deliberately *not* presented as the deflection.
+
 ## Running it
 
 Prerequisites (all free): Windows 10/11 with WSL2, Docker Desktop, `kubectl`, `kind`, Python 3.12. Optional: [Ollama](https://ollama.com/download) with `ollama pull qwen2.5:3b`.
@@ -181,8 +201,9 @@ Other scripts: `.\scripts\setup.ps1` rebuilds the lab from scratch; `.\scripts\t
 4. **Before touching anything.** The what-if shows exactly which flows will be blocked, "Safe to apply", and the projected blast-radius drop. Click **Explain** for the advisor's view.
 5. **Human in the loop.** Set *Acting as*, click **Approve**, then **Enforce**.
 6. **Measured result.** The verdict shows contained ✓, legitimate traffic preserved ✓, prediction agreement 100%. The graph and matrix update from live probes.
-7. **Evidence.** Open the evidence report. The audit trail shows every step with who did it, and **Verify chain** passes.
-8. **Tamper and drift (optional).** Run `scripts\tamper_demo.py` to show an edited event being caught (it works on a copy of the log). Then delete the policy behind Heracross's back with `kubectl delete networkpolicy heracross-harden-db -n hx-data`: the drift banner appears within about 30 s. Recover with **Roll back → Approve → Enforce**.
+7. **Adversary view — the deflection, live.** In the Adversary view, click **Launch recon from compromised web**: `db` and `cache` stream in as REACHED. Approve + enforce the `db` policy, click launch again, and `db` flips to BLOCKED while the rest stay open — the attack is contained in real time. (Optional: drive this from the Kali VM per "Attacking from a Kali VM" above.)
+8. **Evidence.** Open the evidence report. The audit trail shows every step with who did it, and **Verify chain** passes.
+9. **Tamper and drift (optional).** Run `scripts\tamper_demo.py` to show an edited event being caught (it works on a copy of the log). Then delete the policy behind Heracross's back with `kubectl delete networkpolicy heracross-harden-db -n hx-data`: the drift banner appears within about 30 s. Recover with **Roll back → Approve → Enforce**.
 
 Rehearse the whole loop with assertions:
 
@@ -198,7 +219,7 @@ cd backend
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-40 unit tests run without a cluster. They cover simulator semantics, risk rules and bands, blast radius, intent, policy generation, what-if, the hash chain with tampering and deletion, drift de-duplication, and advisor fallback and grounding, including the structural "AI can't touch the cluster" check.
+46 unit tests run without a cluster. They cover simulator semantics, risk rules and bands, blast radius, intent, policy generation, what-if, the hash chain with tampering and deletion, drift de-duplication, advisor fallback and grounding (including the structural "AI can't touch the cluster" check), and the adversary recon classifier (REACHED/BLOCKED, ordering, audit recording).
 
 ## Project structure
 
@@ -208,14 +229,15 @@ cluster/
   intent.yaml                       declared required flows
   manifests/                        zone namespaces and workloads
   images/app, images/probe          generic service image, probe sidecar
+  images/attacker                   adversary foothold (nmap/ncat) sidecar
 backend/app/
   discovery.py   probe.py   snapshot.py   intent.py
   risk.py   attack_paths.py   simulator.py   whatif.py
   policy_gen.py   recommend.py   approval.py   enforcement.py
   testing.py   verdict.py   audit_log.py   report.py   drift.py   advisor.py
-  store.py (SQLite)   main.py (API)   static/ (dashboard)
+  attack.py (adversary recon)   store.py (SQLite)   main.py (API)   static/ (dashboard)
 backend/tests/                      unit tests
-scripts/  setup.ps1  teardown.ps1  e2e_demo.py  tamper_demo.py
+scripts/  start.ps1  setup.ps1  teardown.ps1  expose.ps1  e2e_demo.py  tamper_demo.py
 ```
 
 ## Wording
