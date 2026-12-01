@@ -11,7 +11,7 @@
 .NOTES
   This uses `kubectl port-forward --address 0.0.0.0`, which proxies straight to
   the pod through the API server. That is fine for REACHING the app from Kali,
-  but it BYPASSES Kubernetes NetworkPolicy — so it is only for hitting the
+  but it BYPASSES Kubernetes NetworkPolicy - so it is only for hitting the
   intended public entry point, NOT for demonstrating deflection. The deflected
   attack is the in-cluster lateral movement shown in the dashboard's Adversary
   view. Keep this window open; Ctrl+C stops the forward.

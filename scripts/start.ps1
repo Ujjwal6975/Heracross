@@ -89,6 +89,6 @@ Start-Job -ArgumentList $url {
 
 Write-Host ""
 Write-Host "==> Starting Heracross at $url  (keep this window open; Ctrl+C to stop)" -ForegroundColor Green
-if ($BindAll) { Write-Host "    (bound to 0.0.0.0 — reachable from other machines on this network)" -ForegroundColor Yellow }
+if ($BindAll) { Write-Host "    (bound to 0.0.0.0 - reachable from other machines on this network)" -ForegroundColor Yellow }
 Set-Location $backend
 & ".venv\Scripts\python.exe" -m uvicorn app.main:app --host $bindHost --port 8000
