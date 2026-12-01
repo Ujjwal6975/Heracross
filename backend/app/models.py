@@ -4,6 +4,14 @@ from pydantic import BaseModel, Field
 
 INTERNET = "internet"
 
+# Shown wherever an attack run, path or incident is presented, so nothing
+# Heracross produces can be mistaken for evidence of a real compromise.
+SIMULATION_NOTICE = (
+    "SIMULATED COMPROMISE - controlled lab exercise. No workload was actually compromised; "
+    "a lab-only sidecar ran read-only TCP reachability checks to model what an attacker "
+    "with this foothold could reach."
+)
+
 
 class ZoneInfo(BaseModel):
     namespace: str
@@ -193,6 +201,40 @@ class BlastDelta(BaseModel):
     transitive_after: int
 
 
+class PathEdge(BaseModel):
+    source: str
+    target: str
+    intended: bool  # every reachable flow on this edge is in the declared intent
+
+
+class LateralPath(BaseModel):
+    """One lateral-movement path from a (simulated) foothold to a sensitive
+    workload: the shortest route, with each hop marked intended or not."""
+
+    target: str
+    sensitivity: str
+    hops: list[str]  # foothold ... target
+    kind: str  # direct | transitive
+    edges: list[PathEdge]
+
+
+class AttackPathCheck(BaseModel):
+    """Does a change close the path from `foothold` to `target`? Computed by
+    comparing the reachability graph before and after (predicted or
+    observed), never assumed."""
+
+    foothold: str
+    target: str
+    sensitivity: str
+    hops_before: list[str]
+    path_closed: bool  # at least one hop of this exact path is cut
+    still_reachable: bool  # target reachable from foothold by any route
+    residual_hops: list[str] = Field(default_factory=list)  # shortest remaining route
+    residual_unintended: list[str] = Field(default_factory=list)  # "a->b" unintended edges still on some route
+    status: str  # closed | legitimate-only | still-exposed | not-sensitive-path
+    explanation: str
+
+
 class WhatIf(BaseModel):
     recommendation_id: str
     policy: dict
@@ -202,6 +244,36 @@ class WhatIf(BaseModel):
     safe: bool
     unsupported_policies: list[str] = Field(default_factory=list)
     blast_radius: list[BlastDelta]
+    # Only filled when the what-if is asked about a specific simulated
+    # foothold: does THIS recommendation close THESE attack paths?
+    attack_foothold: Optional[str] = None
+    attack_path_checks: list[AttackPathCheck] = Field(default_factory=list)
+
+
+class ContainmentCandidate(BaseModel):
+    recommendation_id: str
+    target: str
+    status: str  # the stored recommendation's status, or pending if not stored yet
+    persisted: bool  # False = generated for this incident but not in the store
+    action: str
+    closes: list[str]  # sensitive targets whose path from the foothold this rec closes
+    checks: list[AttackPathCheck]
+    safe: bool  # the generic what-if gate (no intended flow broken, nothing unsupported)
+    broken_intended: list[str]
+    unsupported: list[str]
+
+
+class ContainmentPlan(BaseModel):
+    foothold: str
+    simulated: bool = True
+    notice: str = SIMULATION_NOTICE
+    evidence: str  # where the foothold's direct reach came from
+    recon_started_at: Optional[str] = None
+    paths: list[LateralPath]
+    candidates: list[ContainmentCandidate]
+    recommended: list[str]  # minimal set of recommendation ids that closes every closable path
+    combined_checks: list[AttackPathCheck]  # predicted effect of applying `recommended` together
+    not_closable: list[str]  # sensitive targets only reachable through declared-legitimate hops
 
 
 class ProbeResult(BaseModel):
@@ -270,13 +342,6 @@ class AttackAttempt(BaseModel):
     reached: bool
     ms: int
     detail: str
-
-
-SIMULATION_NOTICE = (
-    "SIMULATED COMPROMISE - controlled lab exercise. No workload was actually compromised; "
-    "a lab-only sidecar ran read-only TCP reachability checks to model what an attacker "
-    "with this foothold could reach."
-)
 
 
 class AttackRun(BaseModel):

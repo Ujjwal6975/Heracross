@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from kubernetes.config import ConfigException
 
-from app import advisor, attack, audit_log, drift, report, store, testing, verdict
+from app import advisor, attack, audit_log, containment, drift, report, store, testing, verdict
 from app.approval import approve, reject
 from app.attack_paths import blast_radius, blast_radius_all, reachability_graph, reachable_edges
 from app.discovery import build_discovery
@@ -20,6 +20,7 @@ from app.models import (
     AuditEvent,
     BlastRadius,
     ChainStatus,
+    ContainmentPlan,
     DiscoverySnapshot,
     Foothold as FootholdInfo,
     ProbeRun,
@@ -131,8 +132,15 @@ def reject_recommendation(rec_id: str, approver: str = Approver):
 
 
 @app.get("/recommendations/{rec_id}/whatif", response_model=WhatIf)
-def whatif(rec_id: str):
-    return what_if(_rec_or_404(rec_id), get_snapshot())
+def whatif(rec_id: str, foothold: str | None = None, use_recon: bool = True):
+    """With `foothold`, also reports whether THIS recommendation closes each
+    of THAT simulated foothold's paths to sensitive workloads."""
+    snap = get_snapshot()
+    run = None
+    if foothold:
+        _foothold_or_404(snap, foothold)
+        run = containment.current_recon(attack.last_run(foothold)) if use_recon else None
+    return what_if(_rec_or_404(rec_id), snap, foothold, run)
 
 
 @app.post("/recommendations/{rec_id}/enforce")
@@ -213,6 +221,23 @@ def attack_last(foothold: str | None = None):
 @app.get("/attack/runs", response_model=list[AttackRun])
 def attack_runs(foothold: str = Foothold):
     return attack.runs_for(foothold)
+
+
+def _foothold_or_404(snap, foothold: str) -> None:
+    if snap.discovery.workload(foothold) is None:
+        raise HTTPException(status_code=404, detail=f"No lab workload '{foothold}'")
+
+
+@app.get("/attack/containment", response_model=ContainmentPlan)
+def attack_containment(foothold: str = Foothold, use_recon: bool = True):
+    """Which recommendation(s) would close this simulated foothold's paths to
+    sensitive workloads, verified path by path with the what-if simulator.
+    Read-only: approval and enforcement still go through the normal flow."""
+    snap = get_snapshot()
+    _foothold_or_404(snap, foothold)
+    refresh_recommendations(snap)
+    run = containment.current_recon(attack.last_run(foothold)) if use_recon else None
+    return containment.plan(snap, foothold, run, {r["id"]: r for r in store.list_recommendations()})
 
 
 @app.get("/audit/events", response_model=list[AuditEvent])
