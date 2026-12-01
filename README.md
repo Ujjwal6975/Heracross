@@ -165,6 +165,22 @@ The dashboard's **Adversary view** shows the attacker's side of the story. An `a
 
 The point is the **before/after**: at baseline the compromised `web` reaches `db` and `cache`; after the admin approves and enforces the `db` policy, the same recon shows `db` as BLOCKED ("packets dropped — segmented") while intended paths stay open. Deflection stays **human-in-the-loop** — the recon never changes anything; only an approved enforcement does. Every recon run is recorded in the audit chain (`attack_recon`).
 
+**Choosing the foothold.** The simulated foothold is operator-selectable (dashboard dropdown, or `?foothold=` on `/attack/stream`, `/attack/run`, `/attack/last`; `/attack/footholds` lists the choices). Live recon needs the lab `attacker` sidecar, which only `web` carries in this lab; any other workload is refused with a clear 409, and its incident view is modelled from the controlled probe matrix instead. Every run is persisted and flagged `simulated: true`.
+
+### From simulated attack to verified containment
+
+`GET /attack/containment?foothold=hx-dmz/web` takes the foothold's latest recon (its observed direct reach) plus the probe matrix (every other hop), lists every **direct and transitive** lateral-movement path to a sensitive workload with each hop marked intended/unintended, and finds the recommendation(s) that cut them. It doesn't assume: each candidate is run through the what-if simulator **path by path**, and the smallest safe set that closes everything closable is checked again as a combination. `GET /recommendations/{id}/whatif?foothold=...` answers the narrower question "does THIS recommendation close THIS foothold's paths?".
+
+Each path gets one of three plain results: **closed** (unreachable by any route), **legitimate-only** (the risky route is cut and what remains uses only declared flows, so the attacker would have to compromise an intermediate such as `api` as well; policy can't remove those without breaking the app), or **still-exposed** (an unintended flow still gives the attacker a shortcut). A recon run older than the last enforcement/rollback is treated as stale and not used.
+
+### Incident reconstruction (simulated)
+
+`GET /incidents/report?foothold=hx-dmz/web` (JSON at `/incidents`) is a printable, offline HTML report in the style of the evidence report that tells one **simulated** incident end to end: simulated compromise → live recon results → lateral-movement paths → containment recommendation (what-if verified) → administrator approval (from the audit trail) → enforcement (exact policy) → re-verification (the verdict's before/after matrix and blast-radius deltas, the attack paths re-checked on the *observed* after-probe, and the recon re-run showing the deflection). It is labelled SIMULATED in the title, a banner, every timeline stage and the footer. It runs no scans of its own.
+
+### Policy comparison
+
+`GET /policies/compare?candidate=harden-hx-data-db&candidate=harden-hx-data-db,harden-hx-data-cache&format=html` (or `POST /policies/compare` with recommendation ids and/or raw NetworkPolicy manifests) compares candidates side by side against the current cluster: sensitive pairs reachable (direct/transitive), attack paths still exposed vs contained, weighted blast radius, declared flows broken (the what-if gate), unintended connections remaining, and plain complexity counts (policies, rules, selector terms, ports). Each row marks the best candidate on that one metric; there is no overall score and nothing is enforced. An administrator still approves and enforces through the normal flow.
+
 **What NetworkPolicy does and does not govern (important, stated honestly):** NetworkPolicy controls traffic *inside* the cluster. The deflected attack above is genuine in-cluster lateral movement, which is exactly what a segmentation policy contains. Traffic that enters through `kubectl port-forward` from an outside machine is proxied via the API server and **bypasses NetworkPolicy**, so it is not a valid way to show deflection.
 
 ### Attacking from a Kali VM
@@ -201,14 +217,15 @@ Other scripts: `.\scripts\setup.ps1` rebuilds the lab from scratch; `.\scripts\t
 4. **Before touching anything.** The what-if shows exactly which flows will be blocked, "Safe to apply", and the projected blast-radius drop. Click **Explain** for the advisor's view.
 5. **Human in the loop.** Set *Acting as*, click **Approve**, then **Enforce**.
 6. **Measured result.** The verdict shows contained ✓, legitimate traffic preserved ✓, prediction agreement 100%. The graph and matrix update from live probes.
-7. **Adversary view — the deflection, live.** In the Adversary view, click **Launch recon from compromised web**: `db` and `cache` stream in as REACHED. Approve + enforce the `db` policy, click launch again, and `db` flips to BLOCKED while the rest stay open — the attack is contained in real time. (Optional: drive this from the Kali VM per "Attacking from a Kali VM" above.)
-8. **Evidence.** Open the evidence report. The audit trail shows every step with who did it, and **Verify chain** passes.
+7. **Adversary view — the deflection, live.** In the Adversary view, pick the simulated foothold (`hx-dmz/web`) and click **Launch simulated recon**: `db` and `cache` stream in as REACHED. Approve + enforce the `db` policy, click launch again, and `db` flips to BLOCKED while the rest stay open — the attack is contained in real time. (Optional: drive this from the Kali VM per "Attacking from a Kali VM" above.)
+8. **Evidence.** Open the evidence report. The audit trail shows every step with who did it, and **Verify chain** passes. Click **Incident reconstruction** in the Adversary view for the whole simulated story on one page, and **Compare candidates side by side** above the recommendations to weigh `db` alone against `db + cache`.
 9. **Tamper and drift (optional).** Run `scripts\tamper_demo.py` to show an edited event being caught (it works on a copy of the log). Then delete the policy behind Heracross's back with `kubectl delete networkpolicy heracross-harden-db -n hx-data`: the drift banner appears within about 30 s. Recover with **Roll back → Approve → Enforce**.
 
 Rehearse the whole loop with assertions:
 
 ```powershell
 backend\.venv\Scripts\python.exe scripts\e2e_demo.py --actor your-name
+backend\.venv\Scripts\python.exe scripts\attack_demo.py --actor your-name   # simulated compromise -> containment -> incident report
 ```
 
 ## Tests
@@ -219,7 +236,7 @@ cd backend
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-46 unit tests run without a cluster. They cover simulator semantics, risk rules and bands, blast radius, intent, policy generation, what-if, the hash chain with tampering and deletion, drift de-duplication, advisor fallback and grounding (including the structural "AI can't touch the cluster" check), and the adversary recon classifier (REACHED/BLOCKED, ordering, audit recording).
+120 unit tests run without a cluster (each test uses its own throwaway SQLite file). They cover simulator semantics (including matchExpressions, named ports, endPort, egress and unsupported-feature refusal), risk rules and bands, blast radius, intent, policy generation, what-if, the hash chain with tampering and deletion, drift de-duplication, advisor fallback and grounding (including the structural "AI can't touch the cluster" check), the adversary recon classifier and foothold selection, attack-path containment checks, the incident timeline end to end, and the policy comparison.
 
 ## Project structure
 
@@ -236,8 +253,10 @@ backend/app/
   policy_gen.py   recommend.py   approval.py   enforcement.py
   testing.py   verdict.py   audit_log.py   report.py   drift.py   advisor.py
   attack.py (adversary recon)   store.py (SQLite)   main.py (API)   static/ (dashboard)
+  containment.py (attack -> containment)   incident.py + incident_report.py (simulated incident)
+  policy_compare.py (side-by-side candidates)
 backend/tests/                      unit tests
-scripts/  start.ps1  setup.ps1  teardown.ps1  expose.ps1  e2e_demo.py  tamper_demo.py
+scripts/  start.ps1  setup.ps1  teardown.ps1  expose.ps1  e2e_demo.py  attack_demo.py  tamper_demo.py
 ```
 
 ## Wording
