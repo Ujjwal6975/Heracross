@@ -356,6 +356,37 @@ class AttackRun(BaseModel):
     notice: str = SIMULATION_NOTICE
 
 
+class IncidentStage(BaseModel):
+    step: int
+    key: str  # compromise | recon | paths | containment | approval | enforcement | reverification
+    title: str
+    status: str  # done | pending | skipped | attention
+    at: Optional[str] = None
+    summary: str
+
+
+class IncidentReconstruction(BaseModel):
+    """One SIMULATED incident told end to end: foothold -> recon -> lateral
+    paths -> containment -> approval -> enforcement -> re-verification."""
+
+    foothold: str
+    simulated: bool = True
+    notice: str = SIMULATION_NOTICE
+    generated_at: str
+    timeline: list[IncidentStage]
+    recon_run: Optional[AttackRun] = None
+    containment: ContainmentPlan
+    recommendation: Optional[Recommendation] = None
+    approval: Optional[AuditEvent] = None
+    enforcement: Optional[dict] = None  # policy, enforced_at, enforced_by
+    verdict: Optional[Verdict] = None
+    observed_checks: list[AttackPathCheck] = Field(default_factory=list)  # from the real before/after probe runs
+    reverification_run: Optional[AttackRun] = None
+    audit_events: list[AuditEvent] = Field(default_factory=list)
+    chain: Optional[ChainStatus] = None
+    caveats: list[str] = Field(default_factory=list)
+
+
 class Foothold(BaseModel):
     """A workload an operator can mark as the simulated-compromise foothold."""
 

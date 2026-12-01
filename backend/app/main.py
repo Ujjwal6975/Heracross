@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from kubernetes.config import ConfigException
 
-from app import advisor, attack, audit_log, containment, drift, report, store, testing, verdict
+from app import advisor, attack, audit_log, containment, drift, incident, incident_report, report, store, testing, verdict
 from app.approval import approve, reject
 from app.attack_paths import blast_radius, blast_radius_all, reachability_graph, reachable_edges
 from app.discovery import build_discovery
@@ -23,6 +23,7 @@ from app.models import (
     ContainmentPlan,
     DiscoverySnapshot,
     Foothold as FootholdInfo,
+    IncidentReconstruction,
     ProbeRun,
     Recommendation,
     RiskFinding,
@@ -238,6 +239,25 @@ def attack_containment(foothold: str = Foothold, use_recon: bool = True):
     refresh_recommendations(snap)
     run = containment.current_recon(attack.last_run(foothold)) if use_recon else None
     return containment.plan(snap, foothold, run, {r["id"]: r for r in store.list_recommendations()})
+
+
+@app.get("/incidents", response_model=IncidentReconstruction)
+def incident_json(foothold: str = Foothold, rec_id: str | None = None):
+    """The SIMULATED incident for a foothold as one timeline (JSON)."""
+    snap = get_snapshot()
+    refresh_recommendations(snap)
+    return incident.build(foothold, snap, rec_id)
+
+
+@app.get("/incidents/report", response_class=HTMLResponse)
+def incident_html(foothold: str = Foothold, rec_id: str | None = None, download: bool = False):
+    """Printable HTML incident reconstruction, styled like the evidence report."""
+    snap = get_snapshot()
+    refresh_recommendations(snap)
+    html = incident_report.render(incident.build(foothold, snap, rec_id))
+    name = "heracross-simulated-incident-" + foothold.replace("/", "-") + ".html"
+    headers = {"Content-Disposition": f'attachment; filename="{name}"'} if download else {}
+    return HTMLResponse(html, headers=headers)
 
 
 @app.get("/audit/events", response_model=list[AuditEvent])
