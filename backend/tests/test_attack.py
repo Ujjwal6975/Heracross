@@ -70,3 +70,92 @@ def test_stream_emits_start_attempts_and_summary(monkeypatch, discovery):
     assert events[0] == "start"
     assert events[-1] == "summary"
     assert events.count("attempt") == 4
+
+
+# ---------- Phase 2a: operator-selectable foothold ----------
+
+import pytest
+from fastapi import HTTPException
+
+
+def _with_containers(discovery, sidecar_on=("hx-dmz/web",)):
+    for w in discovery.workloads:
+        w.containers = ["app", "probe"] + (["attacker"] if w.id in sidecar_on else [])
+    return discovery
+
+
+def _install_tracking(monkeypatch, discovery, states):
+    """Like _install, but also records which namespace each exec ran in."""
+    monkeypatch.setattr(attack, "build_discovery", lambda: discovery)
+    monkeypatch.setattr(attack.audit_log, "record", lambda *a, **k: None)
+    namespaces = []
+
+    def fake_exec(namespace, pod_name, command, timeout, container="probe"):
+        assert container == "attacker"
+        namespaces.append((namespace, pod_name))
+        target = next(t for t in discovery.services if t.dns_name == command[-1])
+        return True, _nmap_output(int(command[command.index("-p") + 1]), states.get(target.workload_id, "open"))
+
+    monkeypatch.setattr(attack, "_exec_in_pod", fake_exec)
+    return namespaces
+
+
+def test_default_foothold_is_still_web(monkeypatch, discovery):
+    _install_tracking(monkeypatch, _with_containers(discovery), {})
+    run = attack.run_recon()
+    assert run.foothold == "hx-dmz/web"
+
+
+def test_recon_runs_from_an_operator_chosen_foothold(monkeypatch, discovery):
+    _with_containers(discovery, sidecar_on=("hx-dmz/web", "hx-app/api"))
+    namespaces = _install_tracking(monkeypatch, discovery, {})
+    run = attack.run_recon(foothold="hx-app/api")
+
+    assert run.foothold == "hx-app/api"
+    targets = {a.target for a in run.attempts}
+    assert "hx-app/api" not in targets  # never scans its own service
+    assert "hx-dmz/web" in targets  # web is now a target like any other
+    # Scans execute from the chosen foothold's own pod and namespace.
+    assert set(namespaces) == {("hx-app", "api-pod")}
+
+
+def test_foothold_without_attacker_sidecar_is_refused_clearly(monkeypatch, discovery):
+    _install_tracking(monkeypatch, _with_containers(discovery), {})
+    with pytest.raises(HTTPException) as exc:
+        attack.run_recon(foothold="hx-app/auth")
+    assert exc.value.status_code == 409
+    assert "attacker" in exc.value.detail and "hx-dmz/web" in exc.value.detail
+
+
+def test_foothold_outside_the_lab_is_rejected(monkeypatch, discovery):
+    _install_tracking(monkeypatch, _with_containers(discovery), {})
+    with pytest.raises(HTTPException) as exc:
+        attack.run_recon(foothold="kube-system/coredns")
+    assert exc.value.status_code == 400
+
+
+def test_list_footholds_marks_which_can_run_live_recon(discovery):
+    footholds = {f.workload: f for f in attack.list_footholds(_with_containers(discovery))}
+    assert footholds["hx-dmz/web"].live_recon is True
+    assert footholds["hx-data/db"].live_recon is False
+    assert "probe matrix" in footholds["hx-data/db"].reason
+    assert attack.list_footholds(discovery)[0].workload == "hx-dmz/web"  # live ones first
+
+
+def test_runs_are_persisted_per_foothold_and_always_marked_simulated(monkeypatch, discovery):
+    _with_containers(discovery, sidecar_on=("hx-dmz/web", "hx-app/api"))
+    _install_tracking(monkeypatch, discovery, {})
+    attack.run_recon(foothold="hx-dmz/web")
+    attack.run_recon(foothold="hx-app/api")
+    attack.run_recon(foothold="hx-dmz/web")
+
+    web_runs = attack.runs_for("hx-dmz/web")
+    assert len(web_runs) == 2 and len(attack.runs_for("hx-app/api")) == 1
+    assert attack.last_run("hx-app/api").foothold == "hx-app/api"
+    assert all(r.simulated and "SIMULATED" in r.notice for r in web_runs)
+
+
+def test_stream_announces_the_simulation_up_front(monkeypatch, discovery):
+    _install_tracking(monkeypatch, _with_containers(discovery), {})
+    start = next(iter(attack.run_recon_stream()))
+    assert start["simulated"] is True and "SIMULATED COMPROMISE" in start["notice"]

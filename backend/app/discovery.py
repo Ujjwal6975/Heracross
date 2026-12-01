@@ -81,6 +81,7 @@ def _discover_workloads(apps, core, zones: list[ZoneInfo]) -> list[Workload]:
                     pod_ip=pod.status.pod_ip if pod else None,
                     ready=ready,
                     container_ports=_container_ports(deploy),
+                    containers=[c.name for c in (deploy.spec.template.spec.containers or [])] if deploy.spec.template.spec else [],
                 )
             )
     return workloads

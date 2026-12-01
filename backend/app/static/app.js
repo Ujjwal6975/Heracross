@@ -475,12 +475,34 @@ async function loadAll(refresh = false) {
   renderRecs();
   if (state.compromise) await selectCompromise(state.compromise);
   else renderTopology();
+  await loadFootholds();
   await Promise.all([loadAudit(), loadDrift(), loadLastAttack()]);
+}
+
+function attackFoothold() {
+  return $("attack-foothold").value || "hx-dmz/web";
+}
+
+async function loadFootholds() {
+  try {
+    const list = await api("/attack/footholds");
+    const sel = $("attack-foothold");
+    const current = attackFoothold();
+    sel.innerHTML = list
+      .map((f) => `<option value="${esc(f.workload)}" ${f.live_recon ? "" : "disabled"} title="${esc(f.reason)}">${esc(f.workload)}${f.live_recon ? "" : " (no sidecar)"}</option>`)
+      .join("");
+    if (list.some((f) => f.workload === current && f.live_recon)) sel.value = current;
+    updateIncidentLink();
+  } catch (_) {}
+}
+
+function updateIncidentLink() {
+  $("incident-link").href = `/incidents/report?foothold=${encodeURIComponent(attackFoothold())}`;
 }
 
 async function loadLastAttack() {
   try {
-    renderLastAttack(await api("/attack/last"));
+    renderLastAttack(await api(`/attack/last?foothold=${encodeURIComponent(attackFoothold())}`));
   } catch (_) {}
 }
 
@@ -524,10 +546,11 @@ function launchAttack() {
   btn.classList.add("running");
   btn.innerHTML = "Scanning&hellip;";
   $("attack-summary").innerHTML = "";
-  $("attack-timeline").innerHTML = `<div class="attack-scanning">Recon in progress from the compromised web foothold</div>`;
+  const foothold = attackFoothold();
+  $("attack-timeline").innerHTML = `<div class="attack-scanning">SIMULATED recon in progress from the ${esc(foothold)} foothold (no real compromise)</div>`;
   let first = true;
 
-  attackSource = new EventSource("/attack/stream");
+  attackSource = new EventSource(`/attack/stream?foothold=${encodeURIComponent(foothold)}`);
   attackSource.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.event === "attempt") {
@@ -563,7 +586,7 @@ function finishAttack() {
   const btn = $("attack-btn");
   btn.disabled = false;
   btn.classList.remove("running");
-  btn.innerHTML = "&#9654; Launch recon from compromised web";
+  btn.innerHTML = "&#9654; Launch simulated recon";
 }
 
 // A failed load used to leave the page silently empty. Say what's wrong and
@@ -607,6 +630,12 @@ function init() {
   $("compromise-select").addEventListener("change", (e) => selectCompromise(e.target.value).catch((err) => alert(err.message)));
   $("verify-btn").addEventListener("click", () => loadAudit().catch((e) => alert(e.message)));
   $("attack-btn").addEventListener("click", launchAttack);
+  $("attack-foothold").addEventListener("change", () => {
+    updateIncidentLink();
+    $("attack-summary").innerHTML = "";
+    $("attack-timeline").innerHTML = `<p class="empty">No recon run yet from this foothold.</p>`;
+    loadLastAttack();
+  });
   boot();
   loadAdvisorStatus().catch(() => {});
   setInterval(() => loadDrift(), 15000);

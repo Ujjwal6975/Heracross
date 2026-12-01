@@ -1,8 +1,18 @@
 import pytest
 
+from app import store
 from app.models import DiscoverySnapshot, ServiceTarget, Snapshot, Workload, ZoneInfo
 from app.probe import probe_pairs
 from app.snapshot import build_flows
+
+
+@pytest.fixture(autouse=True)
+def _isolated_store(tmp_path, monkeypatch):
+    """Every test gets its own throwaway SQLite file, so nothing a test
+    records (audit events, recon runs, recommendations) can reach the real
+    backend/heracross.db."""
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(store, "_schema_ready_for", None)
 
 
 def _zone(ns, zone, order):

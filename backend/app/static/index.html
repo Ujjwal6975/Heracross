@@ -71,9 +71,13 @@
     <div class="panel-head">
       <div>
         <h2>Adversary view &mdash; live lateral-movement recon</h2>
-        <p class="hint">A simulated foothold on a compromised <code>web</code> scans what it can still reach. Enforce a policy, run it again, and watch the path close. Controlled lab, reachability only.</p>
+        <p class="hint"><b>Simulated compromise</b> &mdash; no workload is actually compromised. A lab-only sidecar on the chosen foothold scans what it can still reach. Enforce a policy, run it again, and watch the path close. Controlled lab, reachability only.</p>
       </div>
-      <button id="attack-btn" class="btn btn-attack">&#9654; Launch recon from compromised web</button>
+      <div class="wb-actions">
+        <label class="small">Simulated foothold <select id="attack-foothold"><option value="hx-dmz/web">hx-dmz/web</option></select></label>
+        <button id="attack-btn" class="btn btn-attack">&#9654; Launch simulated recon</button>
+        <a id="incident-link" class="btn" href="/incidents/report?foothold=hx-dmz%2Fweb" target="_blank" rel="noopener">Incident reconstruction</a>
+      </div>
     </div>
     <div id="attack-summary" class="attack-summary"></div>
     <div id="attack-timeline" class="attack-timeline"><p class="empty">No recon run yet. Click launch to see what a compromised web workload can reach right now.</p></div>

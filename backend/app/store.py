@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS audit_events (
     prev_hash TEXT NOT NULL,
     hash TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS attack_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    foothold TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    run TEXT NOT NULL
+);
 """
 
 _schema_ready_for: Path | None = None
@@ -188,6 +195,27 @@ def save_probe_run(rec_id: str, stage: str, results: list[dict]) -> str:
             (rec_id, stage, json.dumps(results), recorded_at),
         )
     return recorded_at
+
+
+def save_attack_run(foothold: str, started_at: str, finished_at: str, run: dict) -> None:
+    with transaction() as conn:
+        conn.execute(
+            "INSERT INTO attack_runs (foothold, started_at, finished_at, run) VALUES (?, ?, ?, ?)",
+            (foothold, started_at, finished_at, json.dumps(run)),
+        )
+
+
+def list_attack_runs(foothold: str | None = None) -> list[dict]:
+    """Persisted simulated-recon runs, oldest first."""
+    conn = connect()
+    try:
+        if foothold:
+            rows = conn.execute("SELECT run FROM attack_runs WHERE foothold = ? ORDER BY id", (foothold,)).fetchall()
+        else:
+            rows = conn.execute("SELECT run FROM attack_runs ORDER BY id").fetchall()
+    finally:
+        conn.close()
+    return [json.loads(r["run"]) for r in rows]
 
 
 def get_probe_runs(rec_id: str) -> dict[str, dict]:

@@ -25,6 +25,9 @@ class Workload(BaseModel):
     pod_ip: Optional[str]
     ready: bool
     container_ports: dict[str, int] = Field(default_factory=dict)  # named port -> number
+    # Container names on the pod template. Used to tell which workloads carry
+    # the simulated-adversary `attacker` sidecar (empty = not discovered).
+    containers: list[str] = Field(default_factory=list)
 
 
 class ServiceTarget(BaseModel):
@@ -269,6 +272,13 @@ class AttackAttempt(BaseModel):
     detail: str
 
 
+SIMULATION_NOTICE = (
+    "SIMULATED COMPROMISE - controlled lab exercise. No workload was actually compromised; "
+    "a lab-only sidecar ran read-only TCP reachability checks to model what an attacker "
+    "with this foothold could reach."
+)
+
+
 class AttackRun(BaseModel):
     foothold: str
     started_at: str
@@ -277,3 +287,16 @@ class AttackRun(BaseModel):
     total: int
     reached: int
     sensitive_reached: list[str]
+    simulated: bool = True  # always True: Heracross never runs real exploitation
+    notice: str = SIMULATION_NOTICE
+
+
+class Foothold(BaseModel):
+    """A workload an operator can mark as the simulated-compromise foothold."""
+
+    workload: str
+    zone: str
+    sensitivity: str
+    internet_exposed: bool
+    live_recon: bool  # carries the lab `attacker` sidecar, so live recon can run from it
+    reason: str

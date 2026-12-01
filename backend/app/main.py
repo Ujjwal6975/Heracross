@@ -21,6 +21,7 @@ from app.models import (
     BlastRadius,
     ChainStatus,
     DiscoverySnapshot,
+    Foothold as FootholdInfo,
     ProbeRun,
     Recommendation,
     RiskFinding,
@@ -171,24 +172,47 @@ def evidence_report(rec_id: str, download: bool = False):
     return HTMLResponse(html, headers=headers)
 
 
+Foothold = Query(attack.FOOTHOLD, min_length=3, description="Workload id treated as the SIMULATED compromised foothold, e.g. hx-dmz/web")
+
+
+@app.get("/attack/footholds", response_model=list[FootholdInfo])
+def attack_footholds():
+    """Workloads an operator can pick as the simulated foothold, and whether
+    live recon can run from each (it needs the lab attacker sidecar)."""
+    return attack.list_footholds(build_discovery())
+
+
 @app.get("/attack/stream")
-def attack_stream():
+def attack_stream(foothold: str = Foothold):
     """Server-Sent Events: one message per recon attempt as it completes,
     then a summary. Lets the dashboard fill the attack timeline live."""
 
     def gen():
         try:
-            for msg in attack.run_recon_stream():
+            for msg in attack.run_recon_stream(foothold=foothold):
                 yield f"data: {json.dumps(msg)}\n\n"
         except (urllib3.exceptions.HTTPError, ConfigException):
             yield f"data: {json.dumps({'event': 'error', 'detail': CLUSTER_DOWN})}\n\n"
+        except HTTPException as exc:
+            yield f"data: {json.dumps({'event': 'error', 'detail': exc.detail})}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@app.post("/attack/run", response_model=AttackRun)
+def attack_run(foothold: str = Foothold):
+    """Non-streaming recon from the chosen foothold (same scans as the stream)."""
+    return attack.run_recon(foothold=foothold)
+
+
 @app.get("/attack/last", response_model=AttackRun | None)
-def attack_last():
-    return attack.last_run()
+def attack_last(foothold: str | None = None):
+    return attack.last_run(foothold)
+
+
+@app.get("/attack/runs", response_model=list[AttackRun])
+def attack_runs(foothold: str = Foothold):
+    return attack.runs_for(foothold)
 
 
 @app.get("/audit/events", response_model=list[AuditEvent])
