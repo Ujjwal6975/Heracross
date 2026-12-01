@@ -78,13 +78,19 @@ def enforce(rec_id: str, actor: str) -> dict:
         )
 
     snap = snapshot.get_snapshot(refresh=True)
-    proposed, predicted = predict_after(Recommendation(**rec), snap)
+    proposed, predicted, unsupported = predict_after(Recommendation(**rec), snap)
     broken = [p for p in predicted if p.intended and not p.predicted_reachable]
     if broken:
         raise HTTPException(
             status_code=409,
             detail="Refusing to enforce: the simulator predicts this policy would block intended flows: "
             + ", ".join(f"{p.source}->{p.target}:{p.port}" for p in broken),
+        )
+    if unsupported:
+        raise HTTPException(
+            status_code=409,
+            detail="Refusing to enforce: the simulator does not fully understand policy features in play here, "
+            "so it cannot vouch for this prediction: " + "; ".join(unsupported),
         )
 
     # Baseline captured immediately before the change, so 'before' can never

@@ -1,4 +1,4 @@
-from app.models import Recommendation
+from app.models import NetworkPolicyInfo, PolicyRule, Recommendation
 from app.policy_gen import build_policy, to_manifest
 from app.recommend import build_recommendation
 from app.risk import assess
@@ -53,3 +53,25 @@ def test_internet_ingress_to_web_survives_hardening_web(snapshot):
     internet = next(p for p in result.flows_into_target if p.source == "internet")
     assert internet.predicted_reachable
     assert result.safe
+
+
+def test_whatif_is_unsafe_when_the_targets_own_policy_has_an_unsupported_rule(snapshot):
+    """End-to-end check of 'the simulator must not claim a policy is safe
+    if its behavior is not understood': a pre-existing policy on db with a
+    non-TCP rule (something discovery.py flags but can't evaluate) must
+    make this recommendation's what-if report unsafe, not silently pass."""
+    legacy = NetworkPolicyInfo(
+        name="legacy-db-rule",
+        namespace="hx-data",
+        labels={},
+        pod_selector={"app": "db"},
+        policy_types=["Ingress"],
+        ingress=[PolicyRule(peers=[], ports=[5432])],
+        unsupported=["ingress: a port rule uses protocol 'UDP', which is not evaluated (TCP only)"],
+    )
+    snapshot.discovery.network_policies.append(legacy)
+
+    result = what_if(_rec(snapshot, "hx-data/db"), snapshot)
+
+    assert result.safe is False
+    assert any("UDP" in u for u in result.unsupported_policies)

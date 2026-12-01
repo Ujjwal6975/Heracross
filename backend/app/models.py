@@ -24,6 +24,7 @@ class Workload(BaseModel):
     pod_name: Optional[str]
     pod_ip: Optional[str]
     ready: bool
+    container_ports: dict[str, int] = Field(default_factory=dict)  # named port -> number
 
 
 class ServiceTarget(BaseModel):
@@ -43,16 +44,40 @@ class IpBlock(BaseModel):
     except_: list[str] = Field(default_factory=list)
 
 
+class MatchExpression(BaseModel):
+    """One matchExpressions entry of a Kubernetes LabelSelector. A selector
+    matches when ALL of its matchLabels AND ALL of its matchExpressions hold."""
+
+    key: str
+    operator: str  # In | NotIn | Exists | DoesNotExist
+    values: list[str] = Field(default_factory=list)
+
+
+class PortMatch(BaseModel):
+    """One port entry of a NetworkPolicy rule, generalized beyond a bare
+    int: a numeric port, a named container port (resolved against the
+    destination workload's container ports), or a numeric range via
+    endPort. port_name and port are mutually exclusive; end_port only ever
+    accompanies a numeric port."""
+
+    port: Optional[int] = None
+    port_name: Optional[str] = None
+    end_port: Optional[int] = None
+
+
 class PolicyPeer(BaseModel):
     # None means "not specified", which is different from {} ("match all").
     pod_selector: Optional[dict[str, str]] = None
+    pod_match_expressions: list[MatchExpression] = Field(default_factory=list)
     namespace_selector: Optional[dict[str, str]] = None
+    namespace_match_expressions: list[MatchExpression] = Field(default_factory=list)
     ip_block: Optional[IpBlock] = None
 
 
 class PolicyRule(BaseModel):
-    peers: list[PolicyPeer]  # empty = from anywhere
-    ports: list[int]  # empty = all ports
+    peers: list[PolicyPeer]  # empty = from/to anywhere
+    ports: list[int] = Field(default_factory=list)  # legacy: numeric ports only; empty = all ports
+    port_matches: list[PortMatch] = Field(default_factory=list)  # full port semantics; preferred when non-empty
 
 
 class NetworkPolicyInfo(BaseModel):
@@ -60,8 +85,14 @@ class NetworkPolicyInfo(BaseModel):
     namespace: str
     labels: dict[str, str]
     pod_selector: dict[str, str]
+    pod_match_expressions: list[MatchExpression] = Field(default_factory=list)
     policy_types: list[str]
     ingress: list[PolicyRule]
+    egress: list[PolicyRule] = Field(default_factory=list)
+    # Policy features Heracross parsed but can't evaluate with full
+    # confidence (e.g. a non-TCP port rule). Non-empty means a prediction
+    # touching this policy should not be trusted as an unqualified "safe".
+    unsupported: list[str] = Field(default_factory=list)
 
 
 class DiscoverySnapshot(BaseModel):
@@ -166,6 +197,7 @@ class WhatIf(BaseModel):
     newly_blocked: list[PredictedFlow]
     broken_intended: list[PredictedFlow]
     safe: bool
+    unsupported_policies: list[str] = Field(default_factory=list)
     blast_radius: list[BlastDelta]
 
 

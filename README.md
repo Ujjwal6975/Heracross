@@ -104,9 +104,9 @@ Hardening `db` and `cache` cuts a compromised `web`'s direct reach from 10 to 2.
 
 ### What-if simulator
 
-Heracross evaluates Kubernetes NetworkPolicy ingress semantics itself: pod isolation, podSelector and namespaceSelector (alone and combined), ipBlock with except, and ports. This lets it predict exactly which flows a proposed policy will block before it is applied. Enforcement is refused if the prediction shows any declared flow breaking.
+Heracross evaluates Kubernetes NetworkPolicy ingress *and egress* semantics itself: pod isolation, podSelector and namespaceSelector as full label selectors (matchLabels **and** matchExpressions: In, NotIn, Exists, DoesNotExist), ipBlock with except, numeric ports, named container ports (resolved against the destination workload), port ranges via endPort, and egress rules (evaluated independently of ingress, exactly as Kubernetes does — a connection needs both legs to allow it). This lets it predict exactly which flows a proposed policy will block before it is applied. Enforcement is refused if the prediction shows any declared flow breaking, **or** if a policy touching the simulated flows uses something the simulator can't evaluate with confidence (currently: non-TCP port rules) — unsupported features are detected and reported, never silently ignored, and this check is scoped to the policies actually relevant to the recommendation being evaluated, not every policy in the cluster.
 
-Not covered: matchExpressions, named ports, endPort, egress.
+Heracross still only *generates* ingress policies (egress policy generation and enforcement is future work); the simulator's egress support exists so it can correctly predict the effect of any egress policy already present in the cluster, and so future egress-aware recommendations have something to evaluate them against.
 
 ### Enforcement and verification
 
