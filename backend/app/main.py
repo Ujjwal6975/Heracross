@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from kubernetes.config import ConfigException
 
-from app import advisor, attack, audit_log, containment, drift, incident, incident_report, report, store, testing, verdict
+from app import advisor, attack, audit_log, containment, drift, incident, incident_report, policy_compare, report, store, testing, verdict
 from app.approval import approve, reject
 from app.attack_paths import blast_radius, blast_radius_all, reachability_graph, reachable_edges
 from app.discovery import build_discovery
@@ -20,10 +20,12 @@ from app.models import (
     AuditEvent,
     BlastRadius,
     ChainStatus,
+    CompareRequest,
     ContainmentPlan,
     DiscoverySnapshot,
     Foothold as FootholdInfo,
     IncidentReconstruction,
+    PolicyComparison,
     ProbeRun,
     Recommendation,
     RiskFinding,
@@ -258,6 +260,30 @@ def incident_html(foothold: str = Foothold, rec_id: str | None = None, download:
     name = "heracross-simulated-incident-" + foothold.replace("/", "-") + ".html"
     headers = {"Content-Disposition": f'attachment; filename="{name}"'} if download else {}
     return HTMLResponse(html, headers=headers)
+
+
+@app.post("/policies/compare", response_model=PolicyComparison)
+def policies_compare(request: CompareRequest):
+    """Compare candidate policies side by side against the current cluster.
+    Read-only: nothing is approved or enforced from here."""
+    snap = get_snapshot()
+    refresh_recommendations(snap)
+    return policy_compare.run(request, snap)
+
+
+@app.get("/policies/compare", response_model=None)
+def policies_compare_query(
+    candidate: list[str] = Query(..., description="Repeat per candidate; comma-join recommendation ids to apply them together"),
+    foothold: list[str] = Query(default=[], description="Simulated footholds for attack-path exposure (default: internet-exposed workloads)"),
+    format: str = "json",
+):
+    """Browser-friendly form: /policies/compare?candidate=harden-hx-data-db&candidate=harden-hx-data-db,harden-hx-data-cache&format=html"""
+    snap = get_snapshot()
+    refresh_recommendations(snap)
+    result = policy_compare.run(CompareRequest(candidates=[policy_compare.spec_from_query(c) for c in candidate], footholds=foothold), snap)
+    if format == "html":
+        return HTMLResponse(policy_compare.render(result))
+    return result
 
 
 @app.get("/audit/events", response_model=list[AuditEvent])

@@ -387,6 +387,68 @@ class IncidentReconstruction(BaseModel):
     caveats: list[str] = Field(default_factory=list)
 
 
+class CandidateSpec(BaseModel):
+    """One candidate to compare: the policies from one or more existing
+    recommendations and/or raw NetworkPolicy manifests, applied together."""
+
+    name: str
+    recommendation_ids: list[str] = Field(default_factory=list)
+    manifests: list[dict] = Field(default_factory=list)
+
+
+class CompareRequest(BaseModel):
+    candidates: list[CandidateSpec]
+    footholds: list[str] = Field(default_factory=list)  # empty = every internet-exposed workload
+
+
+class PolicyComplexity(BaseModel):
+    """Plain counts over the policies a candidate adds -- no weighting."""
+
+    policies: int
+    rules: int  # ingress + egress rules
+    peers: int  # from/to entries
+    selector_terms: int  # matchLabels pairs + matchExpressions, on pods, namespaces and the policy itself
+    ip_blocks: int
+    distinct_ports: int
+
+
+class CandidateResult(BaseModel):
+    name: str
+    baseline: bool  # the current cluster with no change, for reference
+    recommendation_ids: list[str]
+    policy_names: list[str]
+    sensitive_direct_pairs: int  # (workload, sensitive workload) pairs reachable in one hop
+    sensitive_transitive_pairs: int  # ... reachable if every hop were compromised in turn
+    blast_direct_total: int  # sum of weighted direct blast radius over all workloads
+    blast_transitive_total: int
+    attack_paths: dict[str, int]  # status -> count, over every foothold's sensitive paths
+    still_exposed_paths: list[str]  # "foothold -> target"
+    broken_intended: list[str]  # what-if's broken_intended check
+    legitimate_preserved: bool
+    unintended_remaining: int  # internal unintended flows still reachable
+    unintended_remaining_flows: list[str]
+    complexity: PolicyComplexity
+    unsupported: list[str]
+    safe: bool
+    how_to_apply: str
+
+
+class ComparisonRow(BaseModel):
+    metric: str
+    better: str  # lower | higher | true
+    explanation: str
+    values: list  # one per candidate, same order as PolicyComparison.candidates
+    best: list[str]  # candidate names that are best on this metric (ties included)
+
+
+class PolicyComparison(BaseModel):
+    generated_at: str
+    footholds: list[str]
+    candidates: list[CandidateResult]
+    rows: list[ComparisonRow]
+    note: str
+
+
 class Foothold(BaseModel):
     """A workload an operator can mark as the simulated-compromise foothold."""
 

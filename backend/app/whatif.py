@@ -64,6 +64,11 @@ def attack_path_checks(predicted: list[PredictedFlow], snapshot: Snapshot, footh
     return check_attack_paths(snapshot.discovery, foothold, before, predicted_edge_intent(predicted))
 
 
+def broken_intended_flows(predicted: list[PredictedFlow]) -> list[PredictedFlow]:
+    """Declared-legitimate flows the change would block: the what-if safety gate."""
+    return [p for p in predicted if p.intended and not p.predicted_reachable]
+
+
 def what_if(rec: Recommendation, snapshot: Snapshot, foothold: Optional[str] = None, run: Optional[AttackRun] = None) -> WhatIf:
     """Generic what-if for a recommendation. Given a simulated foothold
     (and optionally that foothold's recon run, whose observed direct reach
@@ -72,7 +77,7 @@ def what_if(rec: Recommendation, snapshot: Snapshot, foothold: Optional[str] = N
     sensitive workloads."""
     proposed, predicted, unsupported = predict_after(rec, snapshot)
     newly_blocked = [p for p in predicted if p.currently_reachable and not p.predicted_reachable]
-    broken_intended = [p for p in predicted if p.intended and not p.predicted_reachable]
+    broken_intended = broken_intended_flows(predicted)
     after_edges = sorted({(p.source, p.target) for p in predicted if p.predicted_reachable and p.currently_reachable is not None})
 
     checks: list[AttackPathCheck] = []
