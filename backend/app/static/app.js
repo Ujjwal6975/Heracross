@@ -18,6 +18,19 @@ function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 const short = (id) => (id === "internet" ? "internet" : id.split("/")[1]);
+const cap = (s) => String(s || "").charAt(0).toUpperCase() + String(s || "").slice(1);
+// "'hx-data/cache' holds ... (app -> data)" -> "cache holds ... (app → data)"
+const plain = (text) => String(text || "").replace(/'?hx-[a-z]+\/([a-z0-9-]+)'?/g, "$1").replace(/ -> /g, " → ");
+const zoneName = (z) => (String(z).toLowerCase() === "dmz" ? "DMZ" : cap(z));
+const policyTarget = (name) => String(name).replace(/^heracross-harden-/, "");
+function when(iso) {
+  const d = new Date(iso);
+  const mins = Math.round((Date.now() - d.getTime()) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 24 * 60) return `${Math.round(mins / 60)} h ago`;
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
 const isAdmin = () => state.me?.role === "admin";
 
 // Enforcement modes in the vocabulary segmentation consoles use
@@ -57,7 +70,6 @@ function showView() {
   const view = currentView();
   document.querySelectorAll("section.view").forEach((s) => (s.hidden = s.dataset.view !== view));
   document.querySelectorAll(".sn-nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
-  $("crumb-section").textContent = VIEWS[view][0];
   $("page-title").textContent = VIEWS[view][1];
   document.title = `${VIEWS[view][1]} · Heracross`;
   window.scrollTo(0, 0);
@@ -108,19 +120,19 @@ function renderKpis() {
   const worst = state.radius.reduce((m, r) => (r.direct_score > m.direct_score ? r : m), { direct_score: 0, source: "-" });
   const kpi = (v, l, cls = "") => `<div class="kpi ${cls}"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`;
   $("kpis").innerHTML =
-    kpi(`${reachable} / ${flows.length}`, "workload pairs that can connect") +
-    kpi(intended, "flows declared as needed (intent)", "good") +
-    kpi(risky, "unintended flows still reachable", risky ? "bad" : "good") +
-    kpi(serious, "critical or high findings", serious ? "bad" : "good") +
-    kpi(worst.direct_score, `worst direct blast radius (${short(worst.source)})`, worst.direct_score > 5 ? "warn" : "good");
+    kpi(`${reachable}/${flows.length}`, "Open connections") +
+    kpi(intended, "Allowed by intent", "good") +
+    kpi(risky, "Unintended, still open", risky ? "bad" : "good") +
+    kpi(serious, "Critical or high risks", serious ? "bad" : "good") +
+    kpi(worst.direct_score, `Largest blast radius · ${short(worst.source)}`, worst.direct_score > 5 ? "warn" : "good");
 }
 
 // ---------- business health (canary transaction) ----------
 const BIZ_STEPS = [
   ["open portal", "Open the employee portal"],
-  ["sign in", "Sign in (web → api → auth, db)"],
-  ["load home", "Verify the session (web → auth)"],
-  ["load directory", "Load the directory (web → api → cache, db)"],
+  ["sign in", "Sign in"],
+  ["load home", "Verify the session"],
+  ["load directory", "Load the staff directory"],
 ];
 
 function bizStepsHtml(h) {
@@ -136,11 +148,13 @@ function bizStepsHtml(h) {
 function renderBusiness(h) {
   const badge = $("biz-badge");
   badge.className = `badge ${h.ok ? "good" : "bad"}`;
-  badge.textContent = h.ok ? `Business OK · ${h.ms} ms` : "Business: sign-in failing";
-  $("ov-business").innerHTML = `
-    <div class="biz-big"><b class="${h.ok ? "ok" : "bad"}">${h.ok ? "Healthy" : "Failing"}</b><span class="hint" style="margin:0">Acme sign-in · ${h.ms} ms · ${esc(ago(h.at))}</span></div>
-    ${bizStepsHtml(h)}
-    <p class="hint" style="margin:0">${esc(h.detail.charAt(0).toUpperCase() + h.detail.slice(1))}. A real employee session run from inside the portal pod, so every hop passes through the enforced policies.</p>`;
+  badge.textContent = h.ok ? "Business OK" : "Business failing";
+  $("ov-business").innerHTML = h.ok
+    ? `<div class="biz-big"><b class="ok">Healthy</b></div>
+       <p class="hint" style="margin:0">An employee can sign in and use the Acme portal. Checked ${esc(when(h.at))}.</p>`
+    : `<div class="biz-big"><b class="bad">Failing</b></div>
+       ${bizStepsHtml(h)}
+       <p class="hint" style="margin:0">${esc(cap(h.detail))}.</p>`;
 }
 
 async function loadBusiness(refresh = false) {
@@ -200,14 +214,14 @@ async function loadLab() {
   const banner = $("lab-banner");
   banner.hidden = !active.length;
   banner.innerHTML = active
-    .map((s) => `<strong>Lab scenario active: ${esc(s.title)}.</strong> ${esc(s.summary)} Policies generated now can break the business; the canary guard is the safety net. <a href="#/policies">Policy board</a>`)
+    .map((s) => `<strong>Lab scenario active: ${esc(s.title)}.</strong> ${esc(plain(s.summary))} Policies generated now can break the business; the canary guard is the safety net. <a href="#/policies">Policy board</a>`)
     .join("<br>");
   $("lab-scenarios").innerHTML = state.lab
     .map((s) => `<div class="scenario ${s.active ? "on" : ""}">
         <div>
           <h4>${esc(s.title)} ${s.active ? '<span class="pill-on">on</span>' : ""}</h4>
-          <p>${esc(s.summary)}</p>
-          <p class="how">${esc(s.how)}</p>
+          <p>${esc(plain(s.summary))}</p>
+          <p class="how">${esc(plain(s.how))}</p>
         </div>
         ${isAdmin()
           ? `<button class="btn ${s.active ? "btn-secondary" : "btn-violet"} btn-sm" data-scenario="${esc(s.name)}" data-on="${s.active ? "false" : "true"}">${s.active ? "Turn off" : "Turn on"}</button>`
@@ -242,27 +256,77 @@ function renderOverview() {
       </div>
       <div class="cov-list">
         <div class="cov-item"><b class="ok">${counts.enforced}</b><span>Enforced</span></div>
-        <div class="cov-item"><b style="color:var(--accent)">${counts.staged}</b><span>Staged (approved)</span></div>
+        <div class="cov-item"><b style="color:var(--accent)">${counts.staged}</b><span>Staged</span></div>
         <div class="cov-item"><b style="color:var(--amber)">${counts.visibility}</b><span>Visibility only</span></div>
       </div>
-      <p class="hint" style="margin:.8rem 0 0">${counts.enforced} of ${state.recs.length} exposed workloads have a least-privilege policy enforced.</p>`
+      <p class="hint" style="margin:.8rem 0 0">${counts.enforced} of ${state.recs.length} exposed workloads are protected.</p>`
     : `<p class="empty">No workload receives unintended traffic.</p>`;
 
   const top = state.risks.slice(0, 5);
   $("ov-findings").innerHTML = top.length
-    ? `<div class="table-wrap"><table class="data"><thead><tr><th>Flow</th><th>Severity</th><th>Why</th><th>Status</th></tr></thead><tbody>${top
+    ? `<div class="table-wrap"><table class="data"><thead><tr><th>Connection</th><th>Risk</th><th>Why it matters</th><th>Policy</th></tr></thead><tbody>${top
         .map((f) => {
           const rec = state.recs.find((r) => r.target === f.target);
           const m = rec ? modeOf(rec.status) : null;
           return `<tr><td class="mono">${esc(short(f.source))} → ${esc(short(f.target))}:${f.port}</td>
-            <td><span class="sev sev-${esc(f.severity)}">${esc(f.severity)}</span> <span class="mono">${f.score}</span></td>
-            <td>${esc(f.factors.slice(0, 2).map((x) => x.explanation).join("; "))}</td>
+            <td><span class="sev sev-${esc(f.severity)}">${esc(cap(f.severity))}</span></td>
+            <td>${esc(cap(plain(f.factors[0]?.explanation)))}</td>
             <td>${m ? `<span class="status st-${esc(rec.status)}">${esc(m.label)}</span>` : "—"}</td></tr>`;
         })
         .join("")}</tbody></table></div>`
     : `<p class="empty">No open findings. Every reachable flow is declared intent.</p>`;
 
   renderOverviewAttack();
+}
+
+// ---------- guardrails ----------
+const route = (hops) => hops.map(short).join(" → ");
+
+function guardCell(c, achievable = true) {
+  if (!achievable) return `<span class="status st-rejected" title="No policy can satisfy this rule without blocking a declared flow">Conflicts with intent</span>`;
+  return c.passed ? `<span class="guard-ok">Holds</span>` : `<span class="guard-bad">Violated</span>`;
+}
+
+function renderGuardrails() {
+  const g = state.guardrails;
+  if (!g) return;
+  if (!g.total) {
+    $("guard-summary").textContent = "No guardrails declared. Add rules to cluster/guardrails.yaml.";
+    $("ov-guardrails").innerHTML = "";
+    return;
+  }
+  $("guard-summary").textContent =
+    g.passing === g.total
+      ? `All ${g.total} hold, proven against live reachability.`
+      : `${g.passing} of ${g.total} hold now · ${g.passing_after_plan} of ${g.total} predicted with every recommended policy enforced.`;
+  const recTarget = (id) => short(state.recs.find((r) => r.id === id)?.target || id);
+  $("ov-guardrails").innerHTML = `<div class="table-wrap"><table class="data guard-table"><thead><tr><th>Rule</th><th>Now</th><th>After plan</th><th>Evidence</th></tr></thead><tbody>${g.rules
+    .map((r) => {
+      const ev = r.now.passed
+        ? `<span class="dim">No route breaks it</span>`
+        : `<span class="mono">${r.now.evidence.map((h) => esc(route(h))).join("<br>")}</span>${
+            r.fixed_by.length ? `<div class="hint">Closed by the ${esc(r.fixed_by.map(recTarget).join(" or "))} policy</div>` : `<div class="hint">Needs several policies together</div>`
+          }`;
+      return `<tr><td><b>${esc(r.title)}</b><div class="hint">${esc(r.why)}</div></td>
+        <td>${guardCell(r.now, r.achievable.passed)}</td>
+        <td>${r.after_plan ? guardCell(r.after_plan, r.achievable.passed) : "—"}</td>
+        <td>${ev}</td></tr>`;
+    })
+    .join("")}</tbody></table></div>`;
+}
+
+async function loadGuardrails() {
+  try {
+    state.guardrails = await api("/guardrails");
+  } catch (e) {
+    $("ov-guardrails").innerHTML = `<p class="empty">Guardrails unavailable: ${esc(e.message)}</p>`;
+    return;
+  }
+  renderGuardrails();
+}
+
+function guardrailTitle(id) {
+  return state.guardrails?.rules.find((r) => r.id === id)?.title || id;
 }
 
 function renderOverviewAttack() {
@@ -274,11 +338,11 @@ function renderOverviewAttack() {
   const [cls, text] = { breach: ["bad", "Breach"], partial: ["warn", "Partial exposure"], contained: ["good", "Contained"] }[s.outcome];
   $("ov-attack").innerHTML = `<div class="ov-attack"><p class="big ${cls}">${esc(text)}</p>
     <dl>
-      <dt>Foothold</dt><dd class="mono">${esc(s.foothold)}</dd>
-      <dt>Data reached</dt><dd>${s.sensitive_reached.length ? s.sensitive_reached.map((t) => `<span class="bad">${esc(t)}</span>`).join(", ") : '<span class="ok">none</span>'}</dd>
-      <dt>Broken by</dt><dd>${s.broken_by.length ? s.broken_by.map((p) => `<code>${esc(p)}</code>`).join(" ") : "—"}</dd>
-      <dt>Business</dt><dd>${s.business_working} of ${s.business_total} flows working</dd>
-      <dt>Ran</dt><dd>${esc(new Date(s.finished_at).toLocaleString())}</dd>
+      <dt>Attacker started at</dt><dd>${esc(short(s.foothold))}</dd>
+      <dt>Data reached</dt><dd>${s.sensitive_reached.length ? s.sensitive_reached.map((t) => `<span class="bad">${esc(short(t))}</span>`).join(", ") : '<span class="ok">None</span>'}</dd>
+      <dt>Stopped by</dt><dd>${s.broken_by.length ? esc(s.broken_by.map(policyTarget).join(", ") + " policies") : "—"}</dd>
+      <dt>Business</dt><dd>${s.business_working === s.business_total ? "Unaffected" : `${s.business_working} of ${s.business_total} flows working`}</dd>
+      <dt>Last run</dt><dd>${esc(when(s.finished_at))}</dd>
     </dl></div>`;
 }
 
@@ -332,14 +396,14 @@ function renderTopology() {
   const transitive = cr ? new Set(cr.transitive) : new Set();
 
   const markers = [
-    ["ok", "#22a356"], ["risk", "#dc2626"], ["denied", "#c3cbd6"], ["external", "#22a356"], ["broken", "#f59e0b"],
+    ["ok", "#3f9d70"], ["risk", "#f2555a"], ["denied", "#3a3a42"], ["external", "#3f9d70"], ["broken", "#f1a10d"],
   ]
     .map(([n, c]) => `<marker id="m-${n}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`)
     .join("");
 
   const zoneRects = zones
     .map((z, i) => `<rect class="zone-bg" x="${colX(i) - 82}" y="22" width="164" height="${H - 34}" rx="10"/>
-      <text class="zone-label" x="${colX(i)}" y="44" text-anchor="middle">${esc(z.zone)} &middot; ${esc(z.namespace)}</text>`)
+      <text class="zone-label" x="${colX(i)}" y="44" text-anchor="middle">${esc(zoneName(z.zone))}</text>`)
     .join("");
 
   const edges = state.snapshot.flows
@@ -402,7 +466,7 @@ function populateCompromiseSelect() {
   const current = sel.value;
   sel.innerHTML =
     `<option value="">— pick a workload —</option>` +
-    state.snapshot.discovery.workloads.map((w) => `<option value="${esc(w.id)}">${esc(w.id)}${w.internet_exposed ? " (internet-facing)" : ""}</option>`).join("");
+    state.snapshot.discovery.workloads.map((w) => `<option value="${esc(w.id)}">${esc(w.name || short(w.id))}${w.internet_exposed ? " (internet-facing)" : ""}</option>`).join("");
   sel.value = current;
 }
 
@@ -481,21 +545,20 @@ function renderRecs() {
   const rows = state.recs
     .map((r) => {
       const m = { ...modeOf(r.status) };
-      if (r.status === "rolled_back" && r.decided_by === "canary-guard") m.note = "auto-rolled back by the canary guard";
-      const when = r.decided_at ? new Date(r.decided_at).toLocaleString() : "";
+      if (r.status === "rolled_back" && r.decided_by === "canary-guard") m.note = "rolled back by the canary guard";
+      const note = ["rolled_back", "rejected"].includes(r.status) ? m.note : "";
       return `<tr class="rec ${r.id === state.selected ? "selected" : ""}" data-id="${esc(r.id)}">
-        <td><span class="rec-target">${esc(r.target)}</span><span class="rec-sub">heracross-harden-${esc(short(r.target))}</span></td>
-        <td>${esc(zoneOf(r.target))}</td>
-        <td><span class="status st-${esc(r.status)}">${esc(m.label)}</span><span class="mode-label">${esc(m.note)}</span></td>
-        <td><span class="sev sev-${esc(r.max_severity)}">${esc(r.max_severity)}</span> <span class="mono">${r.score}</span></td>
+        <td><span class="rec-target">${esc(short(r.target))}</span><span class="rec-sub">${esc(zoneName(zoneOf(r.target)))} zone</span></td>
+        <td><span class="status st-${esc(r.status)}">${esc(m.label)}</span>${note ? `<span class="mode-label">${esc(cap(note))}</span>` : ""}</td>
+        <td><span class="sev sev-${esc(r.max_severity)}">${esc(cap(r.max_severity))}</span></td>
         <td>${r.blocks.map((b) => `<span class="chip red">${esc(short(b))}</span>`).join(" ")}</td>
-        <td class="mono">${r.allow.map((a) => esc(`${short(a.source)}:${a.port}`)).join(", ") || "—"}</td>
-        <td>${r.decided_by ? `${esc(r.decided_by)}<span class="rec-sub">${esc(when)}</span>` : '<span class="rec-sub">—</span>'}</td>
+        <td>${esc(r.allow.map((a) => short(a.source)).filter((v, i, all) => all.indexOf(v) === i).join(", ")) || "—"}</td>
+        <td>${r.decided_by ? `${esc(r.decided_by)}<span class="rec-sub">${esc(r.decided_at ? when(r.decided_at) : "")}</span>` : '<span class="rec-sub">—</span>'}</td>
       </tr>`;
     })
     .join("");
   $("recs").innerHTML = `<table class="data board">
-    <thead><tr><th>Workload / policy</th><th>Zone</th><th>Mode</th><th>Severity</th><th>Blocks</th><th>Allows only</th><th>Decided by</th></tr></thead>
+    <thead><tr><th>Workload</th><th>Status</th><th>Risk</th><th>Blocks</th><th>Allows only</th><th>Decided by</th></tr></thead>
     <tbody>${rows}</tbody></table>`;
   $("recs").querySelectorAll(".rec").forEach((el) => {
     if (state.busy) el.classList.add("locked");
@@ -577,6 +640,14 @@ function renderBars(deltas) {
     .join("")}</div>`;
 }
 
+function guardrailLine(g) {
+  if (!g) return "";
+  const list = (ids, cls) => ids.map((id) => `<span class="chip ${cls}">${esc(guardrailTitle(id))}</span>`).join("");
+  return `<div class="hint">Guardrails</div><div class="chips">${
+    list(g.breaks, "red") + list(g.fixes, "green") || '<span class="empty">no guardrail changes state</span>'
+  }</div>${g.breaks.length ? '<p class="unsafe">✕ Would violate a guardrail that holds today. Heracross will refuse to enforce it.</p>' : ""}`;
+}
+
 function renderWhatIf(rec, w) {
   const flowChips = (list, cls) => list.map((p) => `<span class="chip ${cls}">${esc(short(p.source))} → ${esc(short(p.target))}:${p.port}</span>`).join("");
   const enforcedNote = rec.status === "enforced" ? `<p class="hint">Already enforced, so the simulation of the current state predicts no further change. The prediction recorded at enforcement is checked under Verification.</p>` : "";
@@ -586,6 +657,7 @@ function renderWhatIf(rec, w) {
     ${w.broken_intended.length ? `<div class="chips">${flowChips(w.broken_intended, "amber")}</div>` : ""}
     <div class="hint">Predicted to be blocked (${w.newly_blocked.length})</div>
     <div class="chips">${flowChips(w.newly_blocked, "red") || '<span class="empty">nothing new</span>'}</div>
+    ${guardrailLine(w.guardrails)}
     <div class="hint">Projected direct blast radius if each workload were compromised (sensitivity-weighted)</div>
     ${renderBars(w.blast_radius)}`;
   $("wb-policy").textContent = JSON.stringify(w.policy, null, 2);
@@ -744,7 +816,7 @@ async function loadAudit() {
   const [events, chain] = await Promise.all([api("/audit/events"), api("/audit/verify")]);
   const badge = $("chain-badge");
   badge.className = `badge ${chain.valid ? "good" : "bad"}`;
-  badge.textContent = chain.valid ? `Audit chain verified · ${chain.events} events` : `Audit chain broken at #${chain.first_bad_seq}`;
+  badge.textContent = chain.valid ? "Audit verified" : "Audit tampered";
   $("audit-verify").innerHTML = chain.valid
     ? `<span class="ok">✓ Chain intact.</span> <span class="hint">${chain.events} events · head <code>${esc(chain.head.slice(0, 24))}…</code></span>`
     : `<span class="bad">✕ ${esc(chain.reason)} at event #${chain.first_bad_seq}.</span>`;
@@ -764,8 +836,9 @@ async function loadDrift() {
     const banner = $("drift-banner");
     if (d.alerts.length) {
       banner.hidden = false;
-      banner.innerHTML = `<strong>⚠ Drift detected (${d.alerts.length})</strong> — the cluster no longer matches what was enforced or approved.
-        <ul>${d.alerts.map((a) => `<li>${esc(a.message)}</li>`).join("")}</ul>`;
+      const tidy = (m) => cap(plain(m).replace(/\s*\(score \d+\)/, "").replace(/^new /i, ""));
+      banner.innerHTML = `<strong>Drift detected.</strong> The cluster no longer matches what was enforced or approved.
+        <ul>${d.alerts.map((a) => `<li>${esc(tidy(a.message))}</li>`).join("")}</ul>`;
     } else {
       banner.hidden = true;
     }
@@ -781,11 +854,12 @@ async function loadAdvisorStatus() {
 
 // ---------- load ----------
 async function loadAll(refresh = false) {
-  $("probe-meta").textContent = "probing…";
+  $("probe-meta").textContent = "Refreshing…";
   state.snapshot = await api(`/snapshot${refresh ? "?refresh=true" : ""}`);
   [state.risks, state.recs, state.radius] = await Promise.all([api("/risks"), api("/recommendations"), api("/attack-paths")]);
   const s = state.snapshot;
-  $("probe-meta").textContent = `probed ${ago(s.generated_at)} · ${s.flows.filter((f) => f.reachable !== null).length} flows in ${(s.duration_ms / 1000).toFixed(1)}s`;
+  $("probe-meta").textContent = "Refresh";
+  $("refresh-btn").title = `Last checked ${ago(s.generated_at)}: ${s.flows.filter((f) => f.reachable !== null).length} connections in ${(s.duration_ms / 1000).toFixed(1)} s`;
   renderKpis();
   populateCompromiseSelect();
   renderMatrix();
@@ -794,7 +868,7 @@ async function loadAll(refresh = false) {
   if (state.compromise) await selectCompromise(state.compromise);
   else renderTopology();
   await loadFootholds();
-  await Promise.all([loadAudit(), loadDrift(), loadLastAttack(), loadLab()]);
+  await Promise.all([loadAudit(), loadDrift(), loadLastAttack(), loadLab(), loadGuardrails()]);
 }
 
 function attackFoothold() {
@@ -807,7 +881,7 @@ async function loadFootholds() {
     const sel = $("attack-foothold");
     const current = attackFoothold();
     sel.innerHTML = list
-      .map((f) => `<option value="${esc(f.workload)}" ${f.live_recon ? "" : "disabled"} title="${esc(f.reason)}">${esc(f.workload)}${f.live_recon ? "" : " (no sidecar)"}</option>`)
+      .map((f) => `<option value="${esc(f.workload)}" ${f.live_recon ? "" : "disabled"} title="${esc(f.reason)}">${esc(short(f.workload))}${f.live_recon ? "" : " (unavailable)"}</option>`)
       .join("");
     if (list.some((f) => f.workload === current && f.live_recon)) sel.value = current;
     updateIncidentLink();
@@ -975,20 +1049,20 @@ function renderStoryVerdict(s, business) {
   const prev = state.storyPrevious;
   const compare =
     prev && prev.outcome !== s.outcome
-      ? `<dt>Before</dt><dd>${esc(prev.outcome)} (${esc(new Date(prev.finished_at).toLocaleTimeString())}) → now <b>${esc(s.outcome)}</b></dd>`
+      ? `<dt>Before</dt><dd>${esc(cap(prev.outcome))} → now <b>${esc(s.outcome)}</b></dd>`
       : "";
   const biz = business || { working: s.business_working, total: s.business_total, broken: [] };
   $("story-verdict").innerHTML = `
     <p class="big ${outcome[0]}">${esc(outcome[1])}</p>
     <dl>
-      <dt>Foothold</dt><dd>${esc(s.foothold)} <span class="hint">(simulated)</span></dd>
-      <dt>Chain broken at</dt><dd>${s.chain_broken_at ? `Stage 4, lateral movement` : '<span class="bad">not broken</span>'}</dd>
-      <dt>Broken by</dt><dd>${s.broken_by.length ? s.broken_by.map((p) => `<code>${esc(p)}</code>`).join(", ") : "—"}</dd>
-      <dt>Data reached</dt><dd>${s.sensitive_reached.length ? s.sensitive_reached.map((t) => `<span class="bad">${esc(t)}</span>`).join(", ") : '<span class="ok">none</span>'}</dd>
-      <dt>Business</dt><dd><span class="${biz.working === biz.total ? "ok" : "bad"}">${biz.working} of ${biz.total}</span> in-cluster declared flows still working${biz.broken && biz.broken.length ? ` (broken: ${esc(biz.broken.join(", "))})` : ""}</dd>
+      <dt>Attacker started at</dt><dd>${esc(short(s.foothold))}</dd>
+      <dt>Stopped at</dt><dd>${s.chain_broken_at ? "Lateral movement" : '<span class="bad">Not stopped</span>'}</dd>
+      <dt>Stopped by</dt><dd>${s.broken_by.length ? esc(s.broken_by.map(policyTarget).join(", ") + " policies") : "—"}</dd>
+      <dt>Data reached</dt><dd>${s.sensitive_reached.length ? s.sensitive_reached.map((t) => `<span class="bad">${esc(short(t))}</span>`).join(", ") : '<span class="ok">None</span>'}</dd>
+      <dt>Business</dt><dd><span class="${biz.working === biz.total ? "ok" : "bad"}">${biz.working === biz.total ? "Unaffected" : `${biz.working} of ${biz.total} flows working`}</span>${biz.broken && biz.broken.length ? ` (broken: ${esc(biz.broken.join(", "))})` : ""}</dd>
       ${compare}
     </dl>
-    ${s.outcome !== "contained" ? '<p class="hint" style="margin:.7rem 0 0">Next: open the matching recommendation below, <b>Approve &amp; enforce</b>, then run the story again.</p>' : ""}`;
+    ${s.outcome !== "contained" ? '<p class="hint" style="margin:.7rem 0 0">Next: approve and enforce the matching policy on the Policy board, then run this again.</p>' : ""}`;
 }
 
 async function playStory() {
@@ -1066,7 +1140,7 @@ function finishStory() {
 const RETRY_MS = 10000;
 
 function showLoadError(message) {
-  $("probe-meta").textContent = "not connected";
+  $("probe-meta").textContent = "Retry";
   const banner = $("error-banner");
   banner.hidden = false;
   banner.innerHTML = `<strong>No data yet.</strong> ${esc(message)}<br>

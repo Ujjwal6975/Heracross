@@ -6,13 +6,13 @@ from fastapi import HTTPException
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
-from app import approval, audit_log, canary, change_lock, snapshot, store, testing, verdict
+from app import approval, audit_log, canary, change_lock, guardrails, snapshot, store, testing, verdict
 from app.discovery import build_discovery
 from app.k8s_client import get_api_clients
 from app.models import Recommendation
 from app.policy_gen import MANAGED_BY_LABEL, to_manifest
 from app.probe import probe_matrix, probe_pairs
-from app.whatif import predict_after
+from app.whatif import predict_after, predicted_edge_intent
 
 SETTLE_TIMEOUT_S = 10
 
@@ -119,6 +119,14 @@ def _enforce(rec_id: str, actor: str) -> dict:
             detail="Refusing to enforce: the simulator does not fully understand policy features in play here, "
             "so it cannot vouch for this prediction: " + "; ".join(unsupported),
         )
+    # Guardrail gate: a change may not make any declared invariant that
+    # holds today stop holding (e.g. a policy that replaces a stricter one).
+    guard = guardrails.impact(snap, predicted_edge_intent(predicted), unsupported)
+    if guard.breaks:
+        raise HTTPException(
+            status_code=409,
+            detail="Refusing to enforce: the simulator predicts this policy would violate guardrail(s) that hold today: " + ", ".join(guard.breaks),
+        )
 
     # Baseline captured immediately before the change, so 'before' can never
     # be stale or accidentally taken after a policy was already in place.
@@ -146,7 +154,13 @@ def _enforce(rec_id: str, actor: str) -> dict:
         "policy_enforced",
         actor=actor,
         rec_id=rec_id,
-        payload={"policy": manifest, "policy_sha256": _sha256(manifest), "replaced_existing": existing is not None, "restorable_previous": previous is not None},
+        payload={
+            "policy": manifest,
+            "policy_sha256": _sha256(manifest),
+            "replaced_existing": existing is not None,
+            "restorable_previous": previous is not None,
+            "guardrails_fixed": guard.fixes,
+        },
     )
     snapshot.invalidate()
 
@@ -190,6 +204,7 @@ def _rollback(rec_id: str, actor: str, reason: str | None = None) -> dict:
 
     networking = get_api_clients()["networking"]
     meta = enforcement["policy"]["metadata"]
+    reopened = [] if reason else _guardrails_reopened(meta)
     # Records written before previous_for_rollback existed may hold
     # Heracross's own policy as "previous"; never restore that.
     previous = previous_for_rollback(enforcement["previous_policy"])
@@ -211,6 +226,21 @@ def _rollback(rec_id: str, actor: str, reason: str | None = None) -> dict:
     if reason:
         payload["reason"] = reason
         payload["automatic"] = True
+    if reopened:
+        payload["guardrails_reopened"] = reopened
     audit_log.record("rolled_back", actor=actor, rec_id=rec_id, payload=payload)
     snapshot.invalidate()
-    return {"status": "rolled_back", "action": action}
+    return {"status": "rolled_back", "action": action, "guardrails_reopened": reopened}
+
+
+def _guardrails_reopened(meta: dict) -> list[str]:
+    """Guardrails that hold now but are predicted to fail once this policy
+    is gone. A rollback is the safety valve, so this never blocks it; it is
+    recorded so the audit trail says what the rollback gave up. Automatic
+    (canary) rollbacks skip it: they must not wait on a fresh probe."""
+    try:
+        snap = snapshot.get_snapshot()
+        edges, unsupported = guardrails.edges_without(snap, meta["namespace"], meta["name"])
+        return guardrails.impact(snap, edges, unsupported).breaks
+    except Exception:  # never let reporting get in the way of undoing a change
+        return []

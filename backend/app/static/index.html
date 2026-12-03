@@ -41,15 +41,13 @@
   <div class="content">
     <header class="topbar">
       <div>
-        <div class="crumbs">Heracross <span>/</span> <span id="crumb-section">Monitor</span></div>
         <h1 id="page-title">Dashboard</h1>
       </div>
       <div class="topbar-right">
-        <span class="meta" id="probe-meta">probing&hellip;</span>
-        <a id="biz-badge" class="badge" href="#/overview" title="A real Acme employee sign-in, run from inside the portal pod">Business &hellip;</a>
-        <span id="chain-badge" class="badge">audit chain &hellip;</span>
-        <span id="ai-badge" class="badge">AI &hellip;</span>
-        <button id="refresh-btn" class="btn btn-secondary"><svg viewBox="0 0 20 20" class="ico"><path d="M16 10a6 6 0 1 1-2-4.5M16 3v4h-4" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Re-probe</button>
+        <a id="biz-badge" class="badge" href="#/overview" title="A real employee sign-in to the Acme portal">Business &hellip;</a>
+        <a id="chain-badge" class="badge" href="#/audit">Audit &hellip;</a>
+        <span id="ai-badge" hidden></span>
+        <button id="refresh-btn" class="btn btn-secondary"><svg viewBox="0 0 20 20" class="ico"><path d="M16 10a6 6 0 1 1-2-4.5M16 3v4h-4" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="probe-meta">Refresh</span></button>
       </div>
     </header>
 
@@ -71,9 +69,15 @@
             <div id="ov-business"><p class="empty">Checking the Acme sign-in&hellip;</p></div>
           </div>
           <div class="card">
-            <div class="card-head"><h2>Latest attack validation</h2><a href="#/attack" class="link">Attack simulation &rarr;</a></div>
+            <div class="card-head"><h2>Attack validation</h2><a href="#/attack" class="link">Attack simulation &rarr;</a></div>
             <div id="ov-attack"><p class="empty">No attack simulation has run yet.</p></div>
           </div>
+        </div>
+        <div class="card" id="guard-panel">
+          <div class="card-head">
+            <div><h2>Guardrails</h2><p class="hint" id="guard-summary">Rules the network must always obey, proven against live reachability.</p></div>
+          </div>
+          <div id="ov-guardrails"><p class="empty">Checking guardrails&hellip;</p></div>
         </div>
         <div class="card">
           <div class="card-head"><h2>Top findings</h2><a href="#/flows" class="link">Flow matrix &rarr;</a></div>
@@ -86,7 +90,7 @@
         <div class="grid-graph">
           <div class="card" id="topology-panel">
             <div class="card-head">
-              <div><h2>Service graph</h2><p class="hint">Live TCP reachability probed from inside each pod. Columns are zones (hybrid layout simulated as namespaces). Click a workload to simulate its compromise.</p></div>
+              <div><h2>Live connections</h2><p class="hint">Live connections between workloads. Click one to see what an attacker could reach from it.</p></div>
               <label class="toggle"><input type="checkbox" id="show-denied" checked /> Show denied flows</label>
             </div>
             <svg id="topology" viewBox="0 0 820 440" xmlns="http://www.w3.org/2000/svg"></svg>
@@ -103,7 +107,7 @@
           </div>
           <div class="card" id="explorer-panel">
             <h2>Attack-path explorer</h2>
-            <p class="hint">Simulate a compromised workload: what could it reach?</p>
+            <p class="hint">If this workload were compromised, what could it reach?</p>
             <select id="compromise-select"><option value="">&mdash; pick a workload &mdash;</option></select>
             <div id="explorer-body"><p class="empty">Pick a workload to see its potential blast radius.</p></div>
           </div>
@@ -113,7 +117,7 @@
       <!-- ================= FLOW MATRIX ================= -->
       <section class="view" data-view="flows" hidden>
         <div class="card" id="matrix-panel">
-          <div class="card-head"><div><h2>Intent vs observed</h2><p class="hint">Can the row workload connect to the column service? Declared intent compared with what the probes actually saw. Hover a cell for details.</p></div></div>
+          <div class="card-head"><div><h2>Intent vs observed</h2><p class="hint">Each cell shows whether the row can connect to the column, compared with what is meant to be allowed.</p></div></div>
           <div id="matrix" class="matrix-wrap"></div>
           <div class="legend">
             <span><i class="cell c-ok"></i> intended, reachable</span>
@@ -129,8 +133,8 @@
         <div class="card" id="recs-panel">
           <div class="card-head">
             <div>
-              <h2>Policy board</h2>
-              <p class="hint">One least-privilege ingress policy per exposed workload, moving <b>Visibility only &rarr; Staged (approved) &rarr; Enforced</b>. Nothing is enforced without an admin's approval.</p>
+              <h2>Policies</h2>
+              <p class="hint">One least-privilege policy per exposed workload. Nothing is enforced without an admin's approval.</p>
             </div>
             <a class="btn btn-secondary" href="/policies/compare?candidate=harden-hx-data-db&amp;candidate=harden-hx-data-db,harden-hx-data-cache&amp;format=html" target="_blank" rel="noopener">Compare candidates</a>
           </div>
@@ -141,7 +145,7 @@
           <div class="card-head">
             <div>
               <h2>Lab scenarios</h2>
-              <p class="hint">Clearly-labelled faults for showing what happens when Heracross's inputs are wrong. They change the intent Heracross reasons with, never <code>intent.yaml</code>, and every switch is audited.</p>
+              <p class="hint">Deliberate faults that show how Heracross behaves when its inputs are wrong. Every switch is audited.</p>
             </div>
           </div>
           <div id="lab-scenarios"></div>
@@ -186,7 +190,7 @@
           <label class="field-inline">Simulated foothold
             <select id="attack-foothold"><option value="hx-dmz/web">hx-dmz/web</option></select>
           </label>
-          <span class="hint" style="margin:0">Every check is a real, read-only TCP reachability test from the lab's attacker sidecar. Nothing is exploited; no data is read.</span>
+          <span class="hint" style="margin:0">Read-only reachability checks. Nothing is exploited and no data is read.</span>
           <a id="incident-link" class="btn btn-secondary" href="/incidents/report?foothold=hx-dmz%2Fweb" target="_blank" rel="noopener">Incident reconstruction</a>
         </div>
 
@@ -194,7 +198,7 @@
           <div class="card-head">
             <div>
               <h2>Attack story</h2>
-              <p class="hint">The simulated breach as a five-stage kill chain (MITRE ATT&amp;CK tactics). Stage 2 is <i>assumed</i>: zero trust assumes the internet-facing portal can be breached. Run it, enforce a policy, run it again, and see where the chain breaks.</p>
+              <p class="hint">A simulated breach in five stages. Run it, enforce a policy, and run it again to see where the attack stops.</p>
             </div>
             <button id="story-btn" class="btn btn-danger">&#9654; Run attack story</button>
           </div>
@@ -209,7 +213,7 @@
           <div class="card-head">
             <div>
               <h2>Lateral-movement recon</h2>
-              <p class="hint">The raw scan behind the story: every internal service, REACHED or BLOCKED, streamed live.</p>
+              <p class="hint">Every internal service the foothold tries, reached or blocked.</p>
             </div>
             <button id="attack-btn" class="btn btn-danger">&#9654; Launch simulated recon</button>
           </div>
@@ -223,8 +227,8 @@
         <div class="card" id="audit-panel">
           <div class="card-head">
             <div>
-              <h2>Tamper-evident audit trail</h2>
-              <p class="hint">Each event is hashed together with the previous one; editing or deleting any event breaks the chain from that point.</p>
+              <h2>Audit trail</h2>
+              <p class="hint">Every event is chained to the one before it, so any edit or deletion is detected.</p>
             </div>
             <button id="verify-btn" class="btn btn-secondary">Verify chain</button>
           </div>
@@ -235,7 +239,7 @@
       </section>
     </main>
 
-    <footer>Heracross &middot; B.Tech Major Project, UPES &middot; controlled lab demonstration; potential risks and blast radius, not guarantees</footer>
+    <footer>Heracross &middot; lab environment</footer>
   </div>
 </div>
 <script src="/static/app.js"></script>

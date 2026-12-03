@@ -1,0 +1,44 @@
+# Security guardrails: invariants the segmentation must satisfy.
+#
+# Recommendations say what to change. Guardrails say what must always be
+# true, whatever changes. Heracross proves every rule against the observed
+# reachability graph (now), the what-if prediction (after a change), and the
+# declared intent (is the rule even achievable without breaking the app?).
+#
+# Rule kinds (all evaluated over the workload reachability graph):
+#   deny      no direct connection from any `from` workload to any `to` workload
+#   no-path   no route at all, over any number of hops
+#   only-via  every route from `from` to `to` passes through a `via` workload
+#
+# Selectors match workloads by any of: zone, workload (id), sensitivity,
+# exposed (internet-facing). An empty selector matches every workload.
+
+rules:
+  - id: data-never-initiates
+    title: Data stores never open connections
+    why: A database or cache only answers requests. One that starts connections is being used as a pivot.
+    kind: deny
+    from: { zone: data }
+    to: {}
+
+  - id: edge-not-direct-to-data
+    title: The internet edge never talks to the data zone directly
+    why: The website is the most likely thing to be breached. It must not be one hop from the data.
+    kind: deny
+    from: { exposed: true }
+    to: { zone: data }
+
+  - id: crown-jewels-only-via-api
+    title: Crown-jewel data is reachable from the edge only through the api
+    why: Forces an attacker to compromise the api as well, the one service that checks every request.
+    kind: only-via
+    from: { exposed: true }
+    to: { sensitivity: high }
+    via: { workload: hx-app/api }
+
+  - id: worker-cannot-reach-edge
+    title: A compromised batch worker can never reach the internet edge
+    why: The edge is the exfiltration point. A background job has no reason to get there by any route.
+    kind: no-path
+    from: { workload: hx-app/worker }
+    to: { exposed: true }

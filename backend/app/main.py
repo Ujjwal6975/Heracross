@@ -13,7 +13,7 @@ from kubernetes.config import ConfigException
 from pydantic import BaseModel
 
 from app import snapshot as snapshot_mod
-from app import advisor, attack, attack_story, audit_log, auth, canary, lab, change_lock, containment, drift, incident, incident_report, policy_compare, report, store, testing, verdict
+from app import advisor, attack, attack_story, audit_log, auth, canary, lab, change_lock, containment, drift, guardrails, incident, incident_report, policy_compare, report, store, testing, verdict
 from app.approval import approve, reject
 from app.attack_paths import blast_radius, blast_radius_all, reachability_graph, reachable_edges
 from app.discovery import build_discovery
@@ -85,7 +85,10 @@ async def revalidate_dashboard(request: Request, call_next):
 
 # Reachable without a session: the login page and what it needs, and the
 # health check start.ps1 polls.
-PUBLIC_PATHS = {"/login", "/auth/login", "/health", "/static/login.js", "/static/style.css", "/favicon.ico"}
+PUBLIC_PATHS = {
+    "/login", "/auth/login", "/health", "/static/login.js", "/static/style.css", "/favicon.ico",
+    "/static/fonts/manrope.woff2", "/static/fonts/sora.woff2", "/static/fonts/jetbrains-mono.woff2",
+}
 
 
 @app.middleware("http")
@@ -199,6 +202,14 @@ def attack_paths(source: str | None = None):
     if source:
         return [blast_radius(graph, snap.discovery, source)]
     return blast_radius_all(graph, snap.discovery)
+
+
+@app.get("/guardrails", response_model=guardrails.GuardrailReport)
+def guardrail_report():
+    """Every declared guardrail, proven now, against declared intent, and
+    as predicted once the remaining recommendations are enforced."""
+    snap = get_snapshot()
+    return guardrails.report(snap, refresh_recommendations(snap))
 
 
 @app.get("/recommendations", response_model=list[Recommendation])

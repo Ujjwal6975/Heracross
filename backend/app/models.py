@@ -235,6 +235,15 @@ class AttackPathCheck(BaseModel):
     explanation: str
 
 
+class GuardrailImpact(BaseModel):
+    """What a proposed change does to the declared guardrails (rule ids)."""
+
+    fixes: list[str] = Field(default_factory=list)  # failing now, passing after
+    breaks: list[str] = Field(default_factory=list)  # passing now, failing after
+    still_failing: list[str] = Field(default_factory=list)
+    unsupported: list[str] = Field(default_factory=list)
+
+
 class WhatIf(BaseModel):
     recommendation_id: str
     policy: dict
@@ -248,6 +257,7 @@ class WhatIf(BaseModel):
     # foothold: does THIS recommendation close THESE attack paths?
     attack_foothold: Optional[str] = None
     attack_path_checks: list[AttackPathCheck] = Field(default_factory=list)
+    guardrails: GuardrailImpact = Field(default_factory=GuardrailImpact)
 
 
 class ContainmentCandidate(BaseModel):

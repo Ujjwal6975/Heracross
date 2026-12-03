@@ -86,15 +86,20 @@ def what_if(rec: Recommendation, snapshot: Snapshot, foothold: Optional[str] = N
         _, attack_predicted, _ = predict_after(rec, attack_snap) if attack_snap is not snapshot else (None, predicted, None)
         checks = attack_path_checks(attack_predicted, attack_snap, foothold)
 
+    from app.guardrails import impact  # late: guardrails builds on this module
+
+    guard = impact(snapshot, predicted_edge_intent(predicted), unsupported)
+
     return WhatIf(
         recommendation_id=rec.id,
         policy=to_manifest(proposed),
         flows_into_target=[p for p in predicted if p.target == rec.target],
         newly_blocked=newly_blocked,
         broken_intended=broken_intended,
-        safe=not broken_intended and not unsupported,
+        safe=not broken_intended and not unsupported and not guard.breaks,
         unsupported_policies=unsupported,
         blast_radius=blast_deltas(snapshot.discovery, reachable_edges(snapshot.flows), after_edges),
         attack_foothold=foothold,
         attack_path_checks=checks,
+        guardrails=guard,
     )
