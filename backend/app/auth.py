@@ -115,6 +115,22 @@ def set_password(username: str, password: str) -> None:
     audit_log.record("password_changed", actor="system", payload={"username": username})
 
 
+def rename_user(old: str, new: str) -> User:
+    """Change an account's username, keeping its password and role. Its
+    sessions are signed out, since they carry the old name."""
+    old = _validate(old, None, None)
+    new = _validate(new, None, None)
+    with store.transaction() as conn:
+        if conn.execute("SELECT 1 FROM users WHERE username = ?", (new,)).fetchone():
+            raise ValueError(f"User '{new}' already exists.")
+        if conn.execute("UPDATE users SET username = ? WHERE username = ?", (new, old)).rowcount == 0:
+            raise ValueError(f"No user '{old}'.")
+        conn.execute("DELETE FROM sessions WHERE username = ?", (old,))
+        role = conn.execute("SELECT role FROM users WHERE username = ?", (new,)).fetchone()["role"]
+    audit_log.record("user_renamed", actor="system", payload={"from": old, "to": new})
+    return User(new, role)
+
+
 def delete_user(username: str) -> None:
     username = _validate(username, None, None)
     with store.transaction() as conn:

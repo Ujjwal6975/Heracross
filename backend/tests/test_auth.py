@@ -63,6 +63,20 @@ def test_email_username_allowed():
     assert auth.get_user("OPS.LEAD+LAB@EXAMPLE.COM").is_admin
 
 
+def test_rename_keeps_password_and_role():
+    auth.create_user("admin", "longenough", "admin")
+    auth.rename_user("admin", "ops@example.com")
+    assert auth.get_user("admin") is None
+    assert auth.get_user("ops@example.com").is_admin
+    user, _ = auth.login("ops@example.com", "longenough")
+    assert user.username == "ops@example.com"
+    auth.create_user("other", "longenough", "analyst")
+    with pytest.raises(ValueError, match="already exists"):
+        auth.rename_user("other", "ops@example.com")
+    with pytest.raises(ValueError, match="No user"):
+        auth.rename_user("ghost", "new-name")
+
+
 def test_duplicate_user_refused(users):
     with pytest.raises(ValueError, match="already exists"):
         auth.create_user("boss", "another-pass", "admin")
