@@ -8,12 +8,12 @@ Heracross answers one question for a Kubernetes environment: *if a workload is c
 ```
  discover ──► probe ──► compare with intent ──► score risk ──► attack paths / blast radius
                                                                        │
- verify ◄── re-probe ◄── enforce ◄── admin approves ◄── what-if ◄── recommend
+ verify ◄── re-probe ◄── enforce ◄── admin approves ◄── what-if + guardrail proof ◄── recommend
    │
    └──► tamper-evident audit trail ──► continuous drift monitoring
 ```
 
-The contribution is the integration: a finding goes all the way to an administrator-approved, enforced NetworkPolicy, with its effect **predicted before** it is applied and **measured after**. Zero trust, NetworkPolicies and attack graphs are all existing ideas.
+The contribution is the integration: a finding goes all the way to an administrator-approved, enforced NetworkPolicy, with its effect **predicted before** it is applied and **measured after**, and every change checked against declared **security guardrails** (reachability invariants such as "the internet edge never reaches the data zone directly") that Heracross proves over the live reachability graph. Zero trust, NetworkPolicies and attack graphs are all existing ideas.
 
 ## Headline results (live lab, reproducible with `scripts/e2e_demo.py`)
 
@@ -43,6 +43,7 @@ The contribution is the integration: a finding goes all the way to an administra
 | Rule-based, explainable risk scoring | Implemented |
 | Attack paths and sensitivity-weighted blast radius (direct + transitive) | Implemented |
 | NetworkPolicy what-if simulator | Implemented |
+| **Security guardrails:** declared reachability invariants (deny / no-path / only-via), proven now, against intent and after every proposed change; enforcement refused if a holding guardrail would break | Implemented |
 | Least-privilege policy generation (per target, from intent) | Implemented |
 | Human-in-the-loop approve / reject / enforce / rollback, attributed to the signed-in admin | Implemented |
 | Operator sign-in: hashed passwords, sessions, admin / analyst roles, lockout, CSRF check | Implemented |
@@ -226,6 +227,24 @@ Each path gets one of three plain results: **closed** (unreachable by any route)
 
 `GET /policies/compare?candidate=harden-hx-data-db&candidate=harden-hx-data-db,harden-hx-data-cache&format=html` (or `POST /policies/compare` with recommendation ids and/or raw NetworkPolicy manifests) compares candidates side by side against the current cluster: sensitive pairs reachable (direct/transitive), attack paths still exposed vs contained, weighted blast radius, declared flows broken (the what-if gate), unintended connections remaining, and plain complexity counts (policies, rules, selector terms, ports). Each row marks the best candidate on that one metric; there is no overall score and nothing is enforced. An administrator still approves and enforces through the normal flow.
 
+### Security guardrails (proven reachability invariants)
+
+Recommendations say what to change; guardrails say what must stay true whatever changes. They are declared in [`cluster/guardrails.yaml`](cluster/guardrails.yaml) in plain terms, selecting workloads by zone, id, sensitivity or internet exposure:
+
+| Kind | Meaning | Shipped example |
+|---|---|---|
+| `deny` | no direct connection from any `from` workload to any `to` workload | the internet edge never talks to the data zone directly; data stores never open connections |
+| `no-path` | no route at all, over any number of hops | a compromised batch worker can never reach the internet edge |
+| `only-via` | every route from `from` to `to` passes through a `via` workload | crown-jewel data is reachable from the edge only through `api` |
+
+Each rule is evaluated as a graph property over three reachability graphs (`backend/app/guardrails.py`):
+
+- **Now:** the graph the probe matrix actually observed. A violation comes with its evidence: the exact offending route, e.g. `web → auth → db` for an only-via bypass.
+- **Against intent:** the declared flows alone. If a rule fails here, no policy can satisfy it without breaking the application, so the rule (or the intent) is wrong, and Heracross says so before anything is enforced.
+- **Predicted:** the simulator's graph after one recommendation, after the whole plan, or after a rollback.
+
+The what-if reports which guardrails a recommendation fixes or breaks, and **enforcement is refused** if the simulator predicts that a guardrail which holds today would stop holding (for example a policy that replaces a stricter one). A rollback is never blocked, since it is the safety valve, but the audit event records which guardrails it reopens. `GET /guardrails` returns the full report, including which single recommendation closes each violation. On the dashboard, the Guardrails card on the Overview shows each rule *now* and *after plan*. In the default-allow lab it reads 0 of 4 now and 4 of 4 predicted with every recommended policy enforced. This is network verification (checking reachability invariants before a change ships) applied to east-west Kubernetes traffic.
+
 **What NetworkPolicy does and does not govern (important, stated honestly):** NetworkPolicy controls traffic *inside* the cluster. The deflected attack above is genuine in-cluster lateral movement, which is exactly what a segmentation policy contains. Traffic that enters through `kubectl port-forward` from an outside machine is proxied via the API server and **bypasses NetworkPolicy**, so it is not a valid way to show deflection.
 
 ### The outside view from a Kali VM
@@ -257,6 +276,7 @@ It starts Docker Desktop if needed, builds the lab on first run (about 3 min) or
 .venv\Scripts\python.exe -m app.users passwd admin            # also deletes FIRST_LOGIN.txt
 .venv\Scripts\python.exe -m app.users add aman --role analyst  # read-only account
 .venv\Scripts\python.exe -m app.users list
+.venv\Scripts\python.exe -m app.users rename admin ops@example.com  # usernames may be email addresses; keeps password and role
 ```
 
 **admin** can approve, reject, enforce, roll back and acknowledge drift; **analyst** sees everything and can run the simulations but can't change the cluster. Every decision in the audit trail is attributed to the signed-in account; the server ignores any name the client claims. Passwords are salted PBKDF2, sessions are HttpOnly SameSite=Strict cookies stored only as hashes, an account locks for a minute after 5 failed attempts, and state-changing requests from another origin are refused. Keep that window open while you use Heracross; Ctrl+C stops it. API docs are at `/docs`.
@@ -267,13 +287,16 @@ Other scripts: `.\scripts\setup.ps1` rebuilds the lab from scratch; `.\scripts\t
 
 ## Demo walkthrough (for the panel)
 
-1. **The problem.** KPIs show 25 of 25 pairs reachable while only 7 are needed. The graph is full of red dashed unintended flows.
-2. **Attack paths.** Click `web` (internet-facing) to simulate its compromise. It can reach `db` in one hop.
-3. **Why.** Open the `hx-data/db` recommendation. Each finding lists its rule points. `web → db` is critical 9.
-4. **Before touching anything.** The what-if shows exactly which flows will be blocked, "Safe to apply", and the projected blast-radius drop. Click **Explain** for the advisor's view.
+The short version, with what to say at each beat, is in [PITCH.md](PITCH.md). Lead with the attacker moving through the network, not with the database.
+
+0. **The outside view.** From Kali: `nmap` shows one published door (8080, the portal); `db` and `cache` are invisible from outside.
+1. **The problem.** The Overview shows every connection open while only a few are needed (*Open connections* vs *Allowed by intent*). The **Guardrails** card shows the security rules the company wants, all *Violated* now, each with the exact route that breaks it, and all predicted to *Hold* once the recommended policies are enforced.
+2. **Attack paths.** In **Live connections**, click `web` (internet-facing) to simulate its compromise. It can reach `db` in one hop.
+3. **Why.** Open the `db` policy on the Policy board. Each finding lists its rule points. `web → db` is critical 9.
+4. **Before touching anything.** The what-if shows exactly which flows will be blocked, "Safe to apply", the projected blast-radius drop, and which guardrails this policy fixes (`db` alone fixes "crown-jewel data only through the api"). Click **Explain** for the advisor's view.
 5. **Human in the loop.** Signed in as an admin, click **Approve &amp; enforce** (or **Approve only**, then **Enforce**). Both steps are recorded under your account; the buttons lock with a timer until the loop finishes.
 6. **Measured result.** The verdict shows contained ✓, legitimate traffic preserved ✓, prediction agreement 100%. The graph and matrix update from live probes.
-7. **Attack story.** With `db` and `cache` not enforced, click **Run attack story**: the five stages play out and end in *Breach*. Approve &amp; enforce `db` and `cache`, run it again: the chain breaks at lateral movement, the verdict names the policy, and the Acme portal still works (show it from Kali).
+7. **Attack story.** With `db` and `cache` not enforced, click **Run attack story**: the five stages play out and end in *Breach*. Enforce `db` (*Partial*), then `cache`, and run it again: the chain breaks at lateral movement (*Contained*), the verdict names the policies, the guardrails turn to *Holds* one by one, and the Acme portal still works (reload it in Kali).
 8. **Adversary view — the deflection, live.** In the Adversary view, pick the simulated foothold (`hx-dmz/web`) and click **Launch simulated recon**: `db` and `cache` stream in as REACHED. Approve + enforce the `db` policy, click launch again, and `db` flips to BLOCKED while the rest stay open — the attack is contained in real time. (Optional: drive this from the Kali VM per "Attacking from a Kali VM" above.)
 9. **Evidence.** Open the evidence report. The audit trail shows every step with who did it, and **Verify chain** passes. Click **Incident reconstruction** in the Adversary view for the whole simulated story on one page, and **Compare candidates side by side** above the recommendations to weigh `db` alone against `db + cache`.
 10. **Canary guard.** Policy board → Lab scenarios → turn on *Incomplete dependency map*. Roll back `hx-app/auth`, then Approve &amp; enforce it: the what-if calls it safe, the Acme sign-in breaks, and Heracross rolls it back by itself (red banner, before/after checks, business healthy again). Turn the scenario off and enforce again: the canary passes.
@@ -294,7 +317,7 @@ cd backend
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-166 unit tests run without a cluster (each test uses its own throwaway SQLite file). They cover the canary guard's decision rules (pass, roll back, one blip, already broken, failed recovery), the incomplete-intent lab scenario, sign-in, roles, lockout, session expiry, CSRF and open-redirect checks, the one-change-at-a-time lock, rollback never restoring Heracross's own policy, the attack story's stages and verdicts, simulator semantics (including matchExpressions, named ports, endPort, egress and unsupported-feature refusal), risk rules and bands, blast radius, intent, policy generation, what-if, the hash chain with tampering and deletion, drift de-duplication, advisor fallback and grounding (including the structural "AI can't touch the cluster" check), the adversary recon classifier and foothold selection, attack-path containment checks, the incident timeline end to end, and the policy comparison.
+180 unit tests run without a cluster (each test uses its own throwaway SQLite file). They cover the canary guard's decision rules (pass, roll back, one blip, already broken, failed recovery), the incomplete-intent lab scenario, sign-in, roles, lockout, session expiry, CSRF and open-redirect checks, the one-change-at-a-time lock, rollback never restoring Heracross's own policy, the attack story's stages and verdicts, simulator semantics (including matchExpressions, named ports, endPort, egress and unsupported-feature refusal), risk rules and bands, blast radius, intent, policy generation, what-if, the hash chain with tampering and deletion, drift de-duplication, advisor fallback and grounding (including the structural "AI can't touch the cluster" check), the adversary recon classifier and foothold selection, attack-path containment checks, the incident timeline end to end, the policy comparison, and the guardrails (each rule kind with its evidence route, rules that contradict intent, what a single policy fixes, the plan, enforcement-time breaks and rollback prediction).
 
 ## Project structure
 
@@ -302,6 +325,7 @@ cd backend
 cluster/
   kind-config.yaml, calico.yaml     cluster with default CNI disabled + Calico
   intent.yaml                       declared required flows
+  guardrails.yaml                   declared security invariants, proven before every change
   manifests/                        zone namespaces and workloads
   images/app                        fictional "Acme Corp" app (web / api / auth / worker roles)
   images/probe                      probe sidecar
@@ -316,6 +340,7 @@ backend/app/
   policy_compare.py (side-by-side candidates)   attack_story.py (five-stage simulated kill chain)
   auth.py + users.py (sign-in, roles, account CLI)   change_lock.py (one cluster change at a time)
   canary.py (business transaction + automatic rollback)   lab.py (audited lab scenarios)
+  guardrails.py (reachability invariants: now / against intent / predicted)
 backend/tests/                      unit tests
 scripts/  start.ps1  setup.ps1  teardown.ps1  expose.ps1  e2e_demo.py  attack_demo.py  tamper_demo.py  hx_client.py
 ```
