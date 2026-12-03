@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
-from app import audit_log, snapshot, store, testing, verdict
+from app import approval, audit_log, canary, change_lock, snapshot, store, testing, verdict
 from app.discovery import build_discovery
 from app.k8s_client import get_api_clients
 from app.models import Recommendation
@@ -35,6 +35,16 @@ def _read_existing(networking, name: str, namespace: str) -> dict | None:
         manifest.get("metadata", {}).pop(field, None)
     manifest.pop("status", None)
     return manifest
+
+
+def previous_for_rollback(existing: dict | None) -> dict | None:
+    """What a rollback should restore. A policy Heracross itself created
+    (e.g. left over from an earlier enforcement) is not the cluster's
+    original state: restoring it would 'roll back' to the same block. Only
+    a policy someone else wrote is worth restoring."""
+    if existing and (existing.get("metadata", {}).get("labels") or {}).get(MANAGED_BY_LABEL) == "heracross":
+        return None
+    return existing
 
 
 def _apply(networking, manifest: dict) -> None:
@@ -68,6 +78,23 @@ def _wait_until_blocked(expected_blocked: set[tuple[str, str, int]]) -> None:
 
 
 def enforce(rec_id: str, actor: str) -> dict:
+    with change_lock.exclusive(f"enforcing {rec_id}"):
+        return _enforce(rec_id, actor)
+
+
+def approve_and_enforce(rec_id: str, actor: str) -> dict:
+    """One admin action, two audited steps: 'approved' then 'policy_enforced'.
+    Held under one lock, so nothing can reject or re-enforce in between.
+    If enforcement is refused (e.g. the simulator predicts a declared flow
+    would break) the approval stands and the refusal is reported."""
+    with change_lock.exclusive(f"approving and enforcing {rec_id}"):
+        approval.approve_unlocked(rec_id, actor)
+        return _enforce(rec_id, actor)
+
+
+def _enforce(rec_id: str, actor: str) -> dict:
+    # Checked inside the lock: a second click can no longer pass this check
+    # while the first enforcement is still running.
     rec = store.get_recommendation(rec_id)
     if rec is None:
         raise HTTPException(status_code=404, detail=f"No recommendation '{rec_id}'")
@@ -95,11 +122,22 @@ def enforce(rec_id: str, actor: str) -> dict:
 
     # Baseline captured immediately before the change, so 'before' can never
     # be stale or accidentally taken after a policy was already in place.
-    testing.run_probe_run(rec_id, "before")
+    # The snapshot above was probed fresh a moment ago, under the change
+    # lock, so it *is* that baseline; probing everything again only cost time.
+    testing.run_probe_run(
+        rec_id,
+        "before",
+        {(f.source, f.target, f.port): {"reachable": f.reachable, "detail": f.detail} for f in snap.flows if f.reachable is not None},
+    )
+
+    # Canary baseline: is the business healthy *before* this change? Without
+    # it, a failure afterwards couldn't be attributed to this policy.
+    business_before = canary.business_check(snap.discovery)
 
     networking = get_api_clients()["networking"]
     manifest = to_manifest(proposed)
-    previous = _read_existing(networking, manifest["metadata"]["name"], manifest["metadata"]["namespace"])
+    existing = _read_existing(networking, manifest["metadata"]["name"], manifest["metadata"]["namespace"])
+    previous = previous_for_rollback(existing)
     _apply(networking, manifest)
 
     store.save_enforcement(rec_id, manifest, previous, [p.model_dump() for p in predicted], actor)
@@ -108,7 +146,7 @@ def enforce(rec_id: str, actor: str) -> dict:
         "policy_enforced",
         actor=actor,
         rec_id=rec_id,
-        payload={"policy": manifest, "policy_sha256": _sha256(manifest), "replaced_existing": previous is not None},
+        payload={"policy": manifest, "policy_sha256": _sha256(manifest), "replaced_existing": existing is not None, "restorable_previous": previous is not None},
     )
     snapshot.invalidate()
 
@@ -126,10 +164,20 @@ def enforce(rec_id: str, actor: str) -> dict:
             "checked_flows": result.checked_flows,
         },
     )
-    return {"policy": manifest, "verdict": result.model_dump()}
+
+    # Canary guard: the verdict proves the *network* behaves as predicted.
+    # This proves the *business* still works, and undoes the change if not
+    # (e.g. a dependency the declared intent never mentioned).
+    guard = canary.after_enforce(rec_id, business_before, rollback=lambda reason: _rollback(rec_id, canary.ACTOR, reason))
+    return {"policy": manifest, "verdict": result.model_dump(), "canary": guard}
 
 
 def rollback(rec_id: str, actor: str) -> dict:
+    with change_lock.exclusive(f"rolling back {rec_id}"):
+        return _rollback(rec_id, actor)
+
+
+def _rollback(rec_id: str, actor: str, reason: str | None = None) -> dict:
     actor = (actor or "").strip()
     if not actor:
         raise HTTPException(status_code=400, detail="An approver name is required to roll back")
@@ -142,7 +190,9 @@ def rollback(rec_id: str, actor: str) -> dict:
 
     networking = get_api_clients()["networking"]
     meta = enforcement["policy"]["metadata"]
-    previous = enforcement["previous_policy"]
+    # Records written before previous_for_rollback existed may hold
+    # Heracross's own policy as "previous"; never restore that.
+    previous = previous_for_rollback(enforcement["previous_policy"])
     if previous:
         _apply(networking, previous)
         action = "restored the policy that existed before enforcement"
@@ -157,6 +207,10 @@ def rollback(rec_id: str, actor: str) -> dict:
         action = "deleted the Heracross-managed policy"
 
     store.set_status(rec_id, "rolled_back", actor)
-    audit_log.record("rolled_back", actor=actor, rec_id=rec_id, payload={"policy": meta["name"], "namespace": meta["namespace"], "action": action})
+    payload = {"policy": meta["name"], "namespace": meta["namespace"], "action": action}
+    if reason:
+        payload["reason"] = reason
+        payload["automatic"] = True
+    audit_log.record("rolled_back", actor=actor, rec_id=rec_id, payload=payload)
     snapshot.invalidate()
     return {"status": "rolled_back", "action": action}

@@ -3,7 +3,10 @@
 Drives the real API exactly as an administrator would and asserts every
 outcome, so it doubles as a pre-demo rehearsal:
 
-    backend\\.venv\\Scripts\\python.exe scripts\\e2e_demo.py [--actor NAME] [--keep]
+    backend\\.venv\\Scripts\\python.exe scripts\\e2e_demo.py [--user NAME] [--keep]
+
+It signs in as an admin (password from HX_PASSWORD or a prompt); every
+decision is recorded under that account.
 
 Steps: reset (roll back anything enforced) -> probe -> recommend -> what-if
 -> refuse enforcement without approval -> approve -> enforce (baseline,
@@ -17,8 +20,10 @@ import time
 
 import requests
 
-BASE = "http://127.0.0.1:8000"
+from hx_client import BASE, add_login_args, login
+
 TARGET = "harden-hx-data-db"
+HTTP: requests.Session | None = None
 
 
 def step(msg):
@@ -32,7 +37,7 @@ def check(cond, msg):
 
 
 def call(method, path, expect=200, **params):
-    resp = requests.request(method, f"{BASE}{path}", params=params, timeout=180)
+    resp = HTTP.request(method, f"{BASE}{path}", params=params, timeout=180)
     if resp.status_code != expect:
         print(f"   unexpected {resp.status_code} from {method} {path}: {resp.text[:300]}")
         sys.exit(1)
@@ -44,16 +49,18 @@ def flow(snapshot, source, target):
 
 
 def main():
+    global HTTP
     parser = argparse.ArgumentParser()
-    parser.add_argument("--actor", default="e2e-demo")
+    add_login_args(parser)
     parser.add_argument("--keep", action="store_true", help="leave the db policy enforced at the end")
     args = parser.parse_args()
+    HTTP = login(args.user)
     started = time.monotonic()
 
     step("Reset: roll back anything currently enforced")
     for rec in call("GET", "/recommendations"):
         if rec["status"] == "enforced":
-            call("POST", f"/recommendations/{rec['id']}/rollback", approver=args.actor)
+            call("POST", f"/recommendations/{rec['id']}/rollback")
             print(f"   rolled back {rec['id']}")
 
     step("Discover and probe the lab")
@@ -78,14 +85,14 @@ def main():
 
     step("Human-in-the-loop gate")
     if recs[TARGET]["status"] == "approved":
-        call("POST", f"/recommendations/{TARGET}/reject", approver=args.actor)
-    call("POST", f"/recommendations/{TARGET}/enforce", expect=409, approver=args.actor)
+        call("POST", f"/recommendations/{TARGET}/reject")
+    call("POST", f"/recommendations/{TARGET}/enforce", expect=409)
     check(True, "enforcement without approval is refused (409)")
-    call("POST", f"/recommendations/{TARGET}/approve", approver=args.actor)
+    call("POST", f"/recommendations/{TARGET}/approve")
 
     step("Enforce: baseline -> apply NetworkPolicy -> re-probe -> verdict")
     t0 = time.monotonic()
-    v = call("POST", f"/recommendations/{TARGET}/enforce", approver=args.actor)["verdict"]
+    v = call("POST", f"/recommendations/{TARGET}/enforce")["verdict"]
     print(f"   enforcement loop took {time.monotonic() - t0:.1f}s")
     check(v["contained"] is True, "risky flows contained")
     check(v["legitimate_traffic_preserved"] is True, "legitimate traffic preserved")
@@ -99,7 +106,7 @@ def main():
         print("\n--keep given: leaving the db policy enforced.")
     else:
         step("Admin-approved rollback")
-        call("POST", f"/recommendations/{TARGET}/rollback", approver=args.actor)
+        call("POST", f"/recommendations/{TARGET}/rollback")
         time.sleep(2)
         snap = call("GET", "/snapshot", refresh="true")
         check(flow(snap, "hx-dmz/web", "hx-data/db")["reachable"], "web -> db reachable again after rollback")

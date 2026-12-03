@@ -1,5 +1,27 @@
+# The app tier of the fictional Acme Corp. Each workload gets only the
+# secrets it needs: api and worker talk to the database, auth only signs
+# tokens. (web, in hx-dmz, gets no database credentials at all.)
+#
 # Readiness probes are exec-based on purpose: kubelet health checks then never
 # depend on network reachability, so tightening ingress can't make pods flap.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: acme-db-client
+  namespace: hx-app
+type: Opaque
+stringData:
+  DATABASE_URL: postgresql://acme:acme-lab-dev-only@db.hx-data.svc.cluster.local:5432/acme
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: acme-auth
+  namespace: hx-app
+type: Opaque
+stringData:
+  AUTH_SECRET: acme-lab-token-signing-key-dev-only
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,6 +46,9 @@ spec:
           env:
             - name: SERVICE_NAME
               value: api
+          envFrom:
+            - secretRef:
+                name: acme-db-client
           ports:
             - containerPort: 8000
           readinessProbe:
@@ -32,8 +57,8 @@ spec:
             initialDelaySeconds: 3
             periodSeconds: 10
           resources:
-            requests: {cpu: 20m, memory: 48Mi}
-            limits: {memory: 192Mi}
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
         - name: probe
           image: heracross-probe:dev
           imagePullPolicy: Never
@@ -77,6 +102,9 @@ spec:
           env:
             - name: SERVICE_NAME
               value: auth
+          envFrom:
+            - secretRef:
+                name: acme-auth
           ports:
             - containerPort: 8000
           readinessProbe:
@@ -106,7 +134,7 @@ spec:
     - port: 8000
       targetPort: 8000
 ---
-# Background job: talks to the database but exposes nothing, so no Service.
+# Background payroll job: talks to the database but exposes nothing, so no Service.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -131,14 +159,17 @@ spec:
           env:
             - name: SERVICE_NAME
               value: worker
+          envFrom:
+            - secretRef:
+                name: acme-db-client
           readinessProbe:
             exec:
               command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
             initialDelaySeconds: 3
             periodSeconds: 10
           resources:
-            requests: {cpu: 20m, memory: 48Mi}
-            limits: {memory: 192Mi}
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
         - name: probe
           image: heracross-probe:dev
           imagePullPolicy: Never

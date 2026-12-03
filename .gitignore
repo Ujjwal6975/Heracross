@@ -9,6 +9,7 @@ backend/heracross.db
 backend/uvicorn.out.log
 backend/uvicorn.err.log
 backend/policy-backup.json
+backend/FIRST_LOGIN.txt
 
 # OS
 .DS_Store

@@ -14,9 +14,24 @@ class IntendedFlow(BaseModel):
 
 
 @lru_cache
-def load_intent(path: Path = INTENT_PATH) -> tuple[IntendedFlow, ...]:
+def _read_intent(path: Path) -> tuple[IntendedFlow, ...]:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     return tuple(IntendedFlow(**flow) for flow in data.get("flows", []))
+
+
+def load_intent(path: Path = INTENT_PATH) -> tuple[IntendedFlow, ...]:
+    """The declared intent. For the real intent file, an active lab scenario
+    (app.lab) may hide flows from it, to demonstrate an incomplete
+    dependency map; the file itself is never changed."""
+    flows = _read_intent(path)
+    if path != INTENT_PATH:
+        return flows
+    from app import lab  # imported late: lab -> store -> no cycle, but keep intent importable alone
+
+    dropped = lab.dropped_flows()
+    if not dropped:
+        return flows
+    return tuple(f for f in flows if (f.source, f.target, f.port) not in dropped)
 
 
 def is_intended(source: str, target: str, port: int, intent=None) -> bool:

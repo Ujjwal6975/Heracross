@@ -44,7 +44,14 @@ The contribution is the integration: a finding goes all the way to an administra
 | Attack paths and sensitivity-weighted blast radius (direct + transitive) | Implemented |
 | NetworkPolicy what-if simulator | Implemented |
 | Least-privilege policy generation (per target, from intent) | Implemented |
-| Human-in-the-loop approve / reject / enforce / rollback, with named actor | Implemented |
+| Human-in-the-loop approve / reject / enforce / rollback, attributed to the signed-in admin | Implemented |
+| Operator sign-in: hashed passwords, sessions, admin / analyst roles, lockout, CSRF check | Implemented |
+| One cluster change at a time (server-side lock; no double enforcement) | Implemented |
+| Realistic workload: fictional "Acme Corp" portal whose real traffic is exactly the declared flows | Implemented |
+| Attack story: simulated breach as a five-stage kill chain, showing where enforcement breaks it | Implemented |
+| **Canary enforcement:** real business transaction before/after every enforcement, automatic rollback if the change broke it | Implemented |
+| Lab scenarios (audited, overlay only): incomplete dependency map | Implemented |
+| Enterprise console: Monitor / Protect / Validate / Govern navigation, enforcement modes (Visibility only → Staged → Enforced) | Implemented |
 | Automatic before/after testing and verdict with prediction agreement | Implemented |
 | Hash-chained audit log with verification | Implemented |
 | Per-recommendation HTML evidence report | Implemented |
@@ -70,6 +77,17 @@ Hybrid infrastructure is **simulated** as zone namespaces on one Kind cluster, a
 | `hx-data` | `db` (PostgreSQL), `cache` (Redis) | high / medium sensitivity |
 
 `cluster/intent.yaml` declares the seven flows the application actually needs. Everything else that is reachable counts as unintended.
+
+**The workload is a real (fictional) company app, "Acme Corp".** One image runs four roles, and their genuine traffic is exactly the declared intent, so "legitimate traffic preserved" is something you can see, not just a probe result:
+
+| Workload | Does | Talks to (declared) |
+|---|---|---|
+| `web` | employee portal: sign-in, home page, staff directory | `auth` (check session), `api` (login, data) |
+| `api` | business API: password check, directory, stats | `auth`, `db` (PostgreSQL), `cache` (Redis, 30 s directory cache) |
+| `auth` | issues and validates signed session tokens | nothing |
+| `worker` | payroll job every 20 s | `db` |
+
+The database holds 24 fictional employees, including salaries and placeholder national IDs, which is why it is high sensitivity: the portal never shows those columns. Credentials are Kubernetes Secrets given only to `api` and `worker`; `web` has none. With every Heracross policy enforced, the portal still signs in and shows the directory (demo account `riya.kapoor` / `Acme@2026`).
 
 Every pod has a small `probe` sidecar. It shares the pod's network, so a TCP check from it is exactly a check from that workload, including from PostgreSQL and Redis. Controlled testing is TCP connect checks only, and the probe engine refuses to touch any namespace that isn't labeled `heracross.io/zone`.
 
@@ -167,6 +185,33 @@ The point is the **before/after**: at baseline the compromised `web` reaches `db
 
 **Choosing the foothold.** The simulated foothold is operator-selectable (dashboard dropdown, or `?foothold=` on `/attack/stream`, `/attack/run`, `/attack/last`; `/attack/footholds` lists the choices). Live recon needs the lab `attacker` sidecar, which only `web` carries in this lab; any other workload is refused with a clear 409, and its incident view is modelled from the controlled probe matrix instead. Every run is persisted and flagged `simulated: true`.
 
+### Canary enforcement — prove the business still works, or undo the change
+
+The verdict proves the *network* behaves as predicted. It can't prove the *business* still works: if the declared intent is missing a dependency (analysts name poor knowledge of application dependencies as a top reason segmentation projects fail), the what-if trusts the intent and calls a breaking policy "safe". Segmentation products answer this with monitor-only or test modes before enforcement; Heracross also guards the live enforcement itself:
+
+1. **Before** applying the policy it runs the business transaction once: a real Acme employee session (open the portal → sign in → verify the session → load the directory), driven from inside the portal pod so every hop goes through the enforced policies.
+2. **After** enforcement and the verdict it runs the transaction up to 3 times. Two failures roll the policy back automatically (one blip doesn't); two passes end the watch early.
+3. After a rollback it checks once more and records whether the business recovered.
+4. If the business was **already failing before** the change, the guard reports *skipped* and changes nothing: a failure can't be blamed on this policy.
+
+Everything is in the audit chain (`canary_passed` / `canary_rolled_back` / `canary_skipped`, and the rollback itself under the actor `canary-guard`, with the reason). The workbench shows each check (before, after #1, #2, after undo) with timings; the Policy board marks the recommendation "auto-rolled back by the canary guard"; the top bar and Dashboard show live **Business health**.
+
+**Demo it with a lab scenario.** *Policy board → Lab scenarios → Incomplete dependency map* hides `web → auth:8000` from the intent Heracross reasons with (an audited overlay; `intent.yaml` is untouched). Roll back `hx-app/auth`, then **Approve & enforce** it: the what-if says *Safe to apply*, the policy blocks the portal's session check, the canary sees sign-in bounce back to the login page and rolls the policy back in about a second and a half. Turn the scenario off and enforce again: the canary passes.
+
+### Attack story — the breach as a kill chain
+
+The **Attack story** panel tells the same simulated breach in five stages named after MITRE ATT&CK tactics, so a non-specialist can follow it:
+
+| Stage | What happens |
+|---|---|
+| 1. Reconnaissance | Find the internet-facing entry point (from discovery: the Acme portal). |
+| 2. Initial access | **Assumed, not performed.** Zero trust assumes the edge can be breached. |
+| 3. Internal discovery | Real `nmap -Pn -p <port>` reachability checks from the foothold, typed out live. |
+| 4. Lateral movement | Can the foothold reach `db` / `cache` directly? |
+| 5. Impact | What that would expose (modelled; Heracross never reads application data). |
+
+Before enforcement, stages 4 and 5 go red: *"Breach: the attacker reaches sensitive data."* After **Approve & enforce** on `db` and `cache`, the same commands come back `filtered`, the chain breaks at stage 4, and the verdict names the policy that broke it (`heracross-harden-db`), compares with the previous run (*breach → contained*) and confirms all in-cluster declared flows still work. Runs are recorded in the audit chain (`attack_story`) and stored like recon runs, so the incident reconstruction includes them. `GET /attack/story/stream?foothold=hx-dmz/web` is the SSE feed.
+
 ### From simulated attack to verified containment
 
 `GET /attack/containment?foothold=hx-dmz/web` takes the foothold's latest recon (its observed direct reach) plus the probe matrix (every other hop), lists every **direct and transitive** lateral-movement path to a sensitive workload with each hop marked intended/unintended, and finds the recommendation(s) that cut them. It doesn't assume: each candidate is run through the what-if simulator **path by path**, and the smallest safe set that closes everything closable is checked again as a combination. `GET /recommendations/{id}/whatif?foothold=...` answers the narrower question "does THIS recommendation close THIS foothold's paths?".
@@ -183,15 +228,16 @@ Each path gets one of three plain results: **closed** (unreachable by any route)
 
 **What NetworkPolicy does and does not govern (important, stated honestly):** NetworkPolicy controls traffic *inside* the cluster. The deflected attack above is genuine in-cluster lateral movement, which is exactly what a segmentation policy contains. Traffic that enters through `kubectl port-forward` from an outside machine is proxied via the API server and **bypasses NetworkPolicy**, so it is not a valid way to show deflection.
 
-### Attacking from a Kali VM
+### The outside view from a Kali VM
 
-You can drive the demo from a real attacker machine (Kali in VirtualBox):
+A Kali VM in VirtualBox plays the attacker on the internet:
 
-1. **Reach the host.** Give the Kali VM a **bridged** network adapter (it gets a LAN IP and reaches the Windows host by the host's IP), or use **NAT** (the host is reachable from the guest at `10.0.2.2`).
-2. **Open the dashboard from Kali:** run `.\scripts\start.ps1 -BindAll` on Windows, then browse to `http://<windows-host-ip>:8000/` in Kali and drive the whole demo (launch recon, approve, enforce, watch `db` close). `-BindAll` exposes the approve/enforce controls to the network, so only do it on a trusted lab network.
-3. **Scan the entry point from Kali:** run `.\scripts\expose.ps1` on Windows (publishes the `web` app on host port 8080), then from Kali `nmap -Pn -p 8080 <windows-host-ip>` shows the intended public door is open, while `db`/`cache` are not reachable from outside at all.
+1. **Network.** In VirtualBox, set the VM's adapter to **Host-only Adapter** (create one under *File → Tools → Network Manager* if none exists). The PC and the VM then share a private network (usually `192.168.56.x`) that nothing else can reach.
+2. **Publish the portal.** On Windows run `.\scripts\expose.ps1`. It publishes the Acme portal on port 8080 of localhost and the host-only adapter only (never the Wi-Fi/LAN) and prints the address to use.
+3. **From Kali:** browse `http://192.168.56.1:8080` (the Acme portal, sign in as `riya.kapoor`) and scan `nmap -Pn -p 1-10000 192.168.56.1`: the company's only published door is the portal; `db` and `cache` are not reachable from outside at all.
+4. **Optionally drive the dashboard from Kali** with `.\scripts\start.ps1 -BindAll`. Sign-in is required, so the approve/enforce controls aren't open to anyone who can reach the port.
 
-Honest scoping for the panel: the Kali VM demonstrates the *external attacker reaching only the intended entry point*. The **deflection** — a policy defeating an attack — is shown on the in-cluster lateral movement in the Adversary view, because that is the traffic NetworkPolicy actually governs. Reaching the app from Kali over port-forward is deliberately *not* presented as the deflection.
+Honest scoping for the panel: Kali shows the *external* attacker's view, one front door. What happens after a foothold is the in-cluster lateral movement in the **Attack story** and Adversary view, because that is the traffic NetworkPolicy governs. Traffic entering through `kubectl port-forward` bypasses NetworkPolicy, so it is never presented as the deflection.
 
 ## Running it
 
@@ -203,7 +249,17 @@ Prerequisites (all free): Windows 10/11 with WSL2, Docker Desktop, `kubectl`, `k
 .\scripts\start.ps1
 ```
 
-It starts Docker Desktop if needed, builds the lab on first run (about 3 min) or waits for it to be ready, sets up the Python environment the first time, starts the backend, and opens **http://127.0.0.1:8000/** in your browser. Keep that window open while you use Heracross; Ctrl+C stops it. API docs are at `/docs`.
+It starts Docker Desktop if needed, builds the lab on first run (about 3 min) or waits for it to be ready, sets up the Python environment the first time, starts the backend, and opens **http://127.0.0.1:8000/** in your browser.
+
+**Signing in.** On the very first start the backend creates an `admin` account with a random password, prints it in the backend window and saves it to `backend\FIRST_LOGIN.txt` (git-ignored). Change it and manage accounts from the `backend` folder:
+
+```powershell
+.venv\Scripts\python.exe -m app.users passwd admin            # also deletes FIRST_LOGIN.txt
+.venv\Scripts\python.exe -m app.users add aman --role analyst  # read-only account
+.venv\Scripts\python.exe -m app.users list
+```
+
+**admin** can approve, reject, enforce, roll back and acknowledge drift; **analyst** sees everything and can run the simulations but can't change the cluster. Every decision in the audit trail is attributed to the signed-in account; the server ignores any name the client claims. Passwords are salted PBKDF2, sessions are HttpOnly SameSite=Strict cookies stored only as hashes, an account locks for a minute after 5 failed attempts, and state-changing requests from another origin are refused. Keep that window open while you use Heracross; Ctrl+C stops it. API docs are at `/docs`.
 
 If the dashboard can't get data, for example because Docker isn't running, it shows a banner saying so and retries every 10 s. It never just sits empty. Open it at `http://127.0.0.1:8000/`, not by double-clicking `index.html`, which can't reach the backend.
 
@@ -215,17 +271,19 @@ Other scripts: `.\scripts\setup.ps1` rebuilds the lab from scratch; `.\scripts\t
 2. **Attack paths.** Click `web` (internet-facing) to simulate its compromise. It can reach `db` in one hop.
 3. **Why.** Open the `hx-data/db` recommendation. Each finding lists its rule points. `web → db` is critical 9.
 4. **Before touching anything.** The what-if shows exactly which flows will be blocked, "Safe to apply", and the projected blast-radius drop. Click **Explain** for the advisor's view.
-5. **Human in the loop.** Set *Acting as*, click **Approve**, then **Enforce**.
+5. **Human in the loop.** Signed in as an admin, click **Approve &amp; enforce** (or **Approve only**, then **Enforce**). Both steps are recorded under your account; the buttons lock with a timer until the loop finishes.
 6. **Measured result.** The verdict shows contained ✓, legitimate traffic preserved ✓, prediction agreement 100%. The graph and matrix update from live probes.
-7. **Adversary view — the deflection, live.** In the Adversary view, pick the simulated foothold (`hx-dmz/web`) and click **Launch simulated recon**: `db` and `cache` stream in as REACHED. Approve + enforce the `db` policy, click launch again, and `db` flips to BLOCKED while the rest stay open — the attack is contained in real time. (Optional: drive this from the Kali VM per "Attacking from a Kali VM" above.)
-8. **Evidence.** Open the evidence report. The audit trail shows every step with who did it, and **Verify chain** passes. Click **Incident reconstruction** in the Adversary view for the whole simulated story on one page, and **Compare candidates side by side** above the recommendations to weigh `db` alone against `db + cache`.
-9. **Tamper and drift (optional).** Run `scripts\tamper_demo.py` to show an edited event being caught (it works on a copy of the log). Then delete the policy behind Heracross's back with `kubectl delete networkpolicy heracross-harden-db -n hx-data`: the drift banner appears within about 30 s. Recover with **Roll back → Approve → Enforce**.
+7. **Attack story.** With `db` and `cache` not enforced, click **Run attack story**: the five stages play out and end in *Breach*. Approve &amp; enforce `db` and `cache`, run it again: the chain breaks at lateral movement, the verdict names the policy, and the Acme portal still works (show it from Kali).
+8. **Adversary view — the deflection, live.** In the Adversary view, pick the simulated foothold (`hx-dmz/web`) and click **Launch simulated recon**: `db` and `cache` stream in as REACHED. Approve + enforce the `db` policy, click launch again, and `db` flips to BLOCKED while the rest stay open — the attack is contained in real time. (Optional: drive this from the Kali VM per "Attacking from a Kali VM" above.)
+9. **Evidence.** Open the evidence report. The audit trail shows every step with who did it, and **Verify chain** passes. Click **Incident reconstruction** in the Adversary view for the whole simulated story on one page, and **Compare candidates side by side** above the recommendations to weigh `db` alone against `db + cache`.
+10. **Canary guard.** Policy board → Lab scenarios → turn on *Incomplete dependency map*. Roll back `hx-app/auth`, then Approve &amp; enforce it: the what-if calls it safe, the Acme sign-in breaks, and Heracross rolls it back by itself (red banner, before/after checks, business healthy again). Turn the scenario off and enforce again: the canary passes.
+11. **Tamper and drift (optional).** Run `scripts\tamper_demo.py` to show an edited event being caught (it works on a copy of the log). Then delete the policy behind Heracross's back with `kubectl delete networkpolicy heracross-harden-db -n hx-data`: the drift banner appears within about 30 s. Recover with **Roll back → Approve → Enforce**.
 
-Rehearse the whole loop with assertions:
+Rehearse the whole loop with assertions (they sign in as an admin; the password comes from `HX_PASSWORD` or a prompt):
 
 ```powershell
-backend\.venv\Scripts\python.exe scripts\e2e_demo.py --actor your-name
-backend\.venv\Scripts\python.exe scripts\attack_demo.py --actor your-name   # simulated compromise -> containment -> incident report
+backend\.venv\Scripts\python.exe scripts\e2e_demo.py --user admin
+backend\.venv\Scripts\python.exe scripts\attack_demo.py --user admin   # simulated compromise -> containment -> incident report
 ```
 
 ## Tests
@@ -236,7 +294,7 @@ cd backend
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-120 unit tests run without a cluster (each test uses its own throwaway SQLite file). They cover simulator semantics (including matchExpressions, named ports, endPort, egress and unsupported-feature refusal), risk rules and bands, blast radius, intent, policy generation, what-if, the hash chain with tampering and deletion, drift de-duplication, advisor fallback and grounding (including the structural "AI can't touch the cluster" check), the adversary recon classifier and foothold selection, attack-path containment checks, the incident timeline end to end, and the policy comparison.
+166 unit tests run without a cluster (each test uses its own throwaway SQLite file). They cover the canary guard's decision rules (pass, roll back, one blip, already broken, failed recovery), the incomplete-intent lab scenario, sign-in, roles, lockout, session expiry, CSRF and open-redirect checks, the one-change-at-a-time lock, rollback never restoring Heracross's own policy, the attack story's stages and verdicts, simulator semantics (including matchExpressions, named ports, endPort, egress and unsupported-feature refusal), risk rules and bands, blast radius, intent, policy generation, what-if, the hash chain with tampering and deletion, drift de-duplication, advisor fallback and grounding (including the structural "AI can't touch the cluster" check), the adversary recon classifier and foothold selection, attack-path containment checks, the incident timeline end to end, and the policy comparison.
 
 ## Project structure
 
@@ -245,7 +303,8 @@ cluster/
   kind-config.yaml, calico.yaml     cluster with default CNI disabled + Calico
   intent.yaml                       declared required flows
   manifests/                        zone namespaces and workloads
-  images/app, images/probe          generic service image, probe sidecar
+  images/app                        fictional "Acme Corp" app (web / api / auth / worker roles)
+  images/probe                      probe sidecar
   images/attacker                   adversary foothold (nmap/ncat) sidecar
 backend/app/
   discovery.py   probe.py   snapshot.py   intent.py
@@ -254,9 +313,11 @@ backend/app/
   testing.py   verdict.py   audit_log.py   report.py   drift.py   advisor.py
   attack.py (adversary recon)   store.py (SQLite)   main.py (API)   static/ (dashboard)
   containment.py (attack -> containment)   incident.py + incident_report.py (simulated incident)
-  policy_compare.py (side-by-side candidates)
+  policy_compare.py (side-by-side candidates)   attack_story.py (five-stage simulated kill chain)
+  auth.py + users.py (sign-in, roles, account CLI)   change_lock.py (one cluster change at a time)
+  canary.py (business transaction + automatic rollback)   lab.py (audited lab scenarios)
 backend/tests/                      unit tests
-scripts/  start.ps1  setup.ps1  teardown.ps1  expose.ps1  e2e_demo.py  attack_demo.py  tamper_demo.py
+scripts/  start.ps1  setup.ps1  teardown.ps1  expose.ps1  e2e_demo.py  attack_demo.py  tamper_demo.py  hx_client.py
 ```
 
 ## Wording

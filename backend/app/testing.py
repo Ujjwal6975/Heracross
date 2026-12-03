@@ -7,12 +7,15 @@ from app.models import ProbeResult, ProbeRun
 from app.probe import probe_matrix
 
 
-def run_probe_run(rec_id: str, stage: str) -> ProbeRun:
+def run_probe_run(rec_id: str, stage: str, matrix: dict | None = None) -> ProbeRun:
     """Controlled test: the full lab connectivity matrix, probed fresh and
-    stored under this recommendation as its 'before' or 'after' evidence."""
+    stored under this recommendation as its 'before' or 'after' evidence.
+    `matrix` lets a caller that has *just* probed everything reuse that pass
+    instead of probing the whole lab a second time."""
+    matrix = probe_matrix(build_discovery()) if matrix is None else matrix
     results = [
         ProbeResult(source=s, target=t, port=p, reachable=r["reachable"], detail=r["detail"])
-        for (s, t, p), r in sorted(probe_matrix(build_discovery()).items())
+        for (s, t, p), r in sorted(matrix.items())
     ]
     serialised = [r.model_dump() for r in results]
     recorded_at = store.save_probe_run(rec_id, stage, serialised)

@@ -55,6 +55,27 @@ CREATE TABLE IF NOT EXISTS attack_runs (
     finished_at TEXT NOT NULL,
     run TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS users (
+    username TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS canary_results (
+    rec_id TEXT PRIMARY KEY,
+    result TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_sha256 TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at REAL NOT NULL
+);
 """
 
 _schema_ready_for: Path | None = None
@@ -98,8 +119,10 @@ def _rec_row(row) -> dict:
 
 
 def upsert_recommendation(rec: dict) -> None:
-    """New recommendations are inserted as pending. A pending one gets its
-    findings refreshed; anything an admin already decided is left alone."""
+    """New recommendations are inserted as pending. One that isn't active
+    (pending, rejected or rolled back) gets its findings and allow-list
+    refreshed, so reconsidering it uses the current intent. An approved or
+    enforced one is left exactly as the admin decided it."""
     with transaction() as conn:
         existing = conn.execute("SELECT status FROM recommendations WHERE id = ?", (rec["id"],)).fetchone()
         payload = (
@@ -118,7 +141,7 @@ def upsert_recommendation(rec: dict) -> None:
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)""",
                 payload + (rec["id"], rec["target"], now()),
             )
-        elif existing["status"] == "pending":
+        elif existing["status"] in ("pending", "rejected", "rolled_back"):
             conn.execute(
                 """UPDATE recommendations SET action=?, allow=?, blocks=?, findings=?, max_severity=?, score=?, updated_at=?
                    WHERE id=?""",
@@ -216,6 +239,37 @@ def list_attack_runs(foothold: str | None = None) -> list[dict]:
     finally:
         conn.close()
     return [json.loads(r["run"]) for r in rows]
+
+
+def get_setting(key: str, default=None):
+    conn = connect()
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    finally:
+        conn.close()
+    return json.loads(row["value"]) if row else default
+
+
+def set_setting(key: str, value) -> None:
+    with transaction() as conn:
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, json.dumps(value)))
+
+
+def save_canary(rec_id: str, result: dict) -> None:
+    with transaction() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO canary_results (rec_id, result, recorded_at) VALUES (?, ?, ?)",
+            (rec_id, json.dumps(result), now()),
+        )
+
+
+def get_canary(rec_id: str) -> dict | None:
+    conn = connect()
+    try:
+        row = conn.execute("SELECT result FROM canary_results WHERE rec_id = ?", (rec_id,)).fetchone()
+    finally:
+        conn.close()
+    return json.loads(row["result"]) if row else None
 
 
 def get_probe_runs(rec_id: str) -> dict[str, dict]:

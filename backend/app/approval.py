@@ -1,6 +1,6 @@
 from fastapi import HTTPException
 
-from app import audit_log, store
+from app import audit_log, change_lock, store
 from app.models import Recommendation
 
 # A rejected or rolled-back recommendation can be reconsidered.
@@ -23,6 +23,12 @@ def _require_actor(actor: str) -> str:
 
 
 def approve(rec_id: str, actor: str) -> Recommendation:
+    with change_lock.exclusive(f"approving {rec_id}"):
+        return approve_unlocked(rec_id, actor)
+
+
+def approve_unlocked(rec_id: str, actor: str) -> Recommendation:
+    """Caller must hold change_lock (used by approve-and-enforce)."""
     actor = _require_actor(actor)
     rec = _get_or_404(rec_id)
     if rec["status"] not in APPROVABLE_FROM:
@@ -33,10 +39,11 @@ def approve(rec_id: str, actor: str) -> Recommendation:
 
 
 def reject(rec_id: str, actor: str) -> Recommendation:
-    actor = _require_actor(actor)
-    rec = _get_or_404(rec_id)
-    if rec["status"] not in REJECTABLE_FROM:
-        raise HTTPException(status_code=409, detail=f"'{rec_id}' is {rec['status']}; it can't be rejected from that state")
-    store.set_status(rec_id, "rejected", actor)
-    audit_log.record("rejected", actor=actor, rec_id=rec_id, payload={"target": rec["target"]})
-    return Recommendation(**store.get_recommendation(rec_id))
+    with change_lock.exclusive(f"rejecting {rec_id}"):
+        actor = _require_actor(actor)
+        rec = _get_or_404(rec_id)
+        if rec["status"] not in REJECTABLE_FROM:
+            raise HTTPException(status_code=409, detail=f"'{rec_id}' is {rec['status']}; it can't be rejected from that state")
+        store.set_status(rec_id, "rejected", actor)
+        audit_log.record("rejected", actor=actor, rec_id=rec_id, payload={"target": rec["target"]})
+        return Recommendation(**store.get_recommendation(rec_id))

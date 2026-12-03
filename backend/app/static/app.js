@@ -9,6 +9,8 @@ const state = {
   selected: null,
   compromise: "",
   compromiseRadius: null,
+  me: null, // { username, role } of the signed-in operator, from the server session
+  busy: false, // a cluster change is in flight; every action button is locked
 };
 
 // ---------- helpers ----------
@@ -16,7 +18,57 @@ function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 const short = (id) => (id === "internet" ? "internet" : id.split("/")[1]);
-const actor = () => $("actor").value.trim();
+const isAdmin = () => state.me?.role === "admin";
+
+// Enforcement modes in the vocabulary segmentation consoles use
+// (Illumio: visibility only -> enforced; Guardicore: draft -> alert -> block;
+// Calico: staged policies). Mapped from a recommendation's status.
+const MODE = {
+  pending: { key: "visibility", label: "Visibility only", note: "observed, nothing blocked" },
+  approved: { key: "staged", label: "Staged", note: "approved, waiting to enforce" },
+  enforced: { key: "enforced", label: "Enforced", note: "unintended traffic blocked" },
+  rejected: { key: "visibility", label: "Visibility only", note: "rejected by an admin" },
+  rolled_back: { key: "visibility", label: "Visibility only", note: "rolled back" },
+};
+const modeOf = (status) => MODE[status] || MODE.pending;
+const MODE_TITLE = { enforced: "enforced", staged: "staged (approved)", visibility: "visibility only" };
+
+function modeForWorkload(id) {
+  const rec = state.recs.find((r) => r.target === id);
+  return rec ? modeOf(rec.status).key : null;
+}
+
+// ---------- routing ----------
+const VIEWS = {
+  overview: ["Monitor", "Dashboard"],
+  graph: ["Monitor", "Service graph"],
+  flows: ["Monitor", "Flow matrix"],
+  policies: ["Protect", "Policy board"],
+  attack: ["Validate", "Attack simulation"],
+  audit: ["Govern", "Audit log"],
+};
+
+function currentView() {
+  const v = location.hash.replace(/^#\/?/, "").split("/")[0];
+  return VIEWS[v] ? v : "overview";
+}
+
+function showView() {
+  const view = currentView();
+  document.querySelectorAll("section.view").forEach((s) => (s.hidden = s.dataset.view !== view));
+  document.querySelectorAll(".sn-nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
+  $("crumb-section").textContent = VIEWS[view][0];
+  $("page-title").textContent = VIEWS[view][1];
+  document.title = `${VIEWS[view][1]} · Heracross`;
+  window.scrollTo(0, 0);
+  // Pages that show a changing record refresh when opened.
+  if (view === "audit" && state.me) loadAudit().catch(() => {});
+  if (view === "overview" && state.me) loadBusiness();
+}
+
+function toLogin() {
+  location.replace(`/login?next=${encodeURIComponent(location.pathname + location.search)}`);
+}
 
 async function api(path, options = {}) {
   let res;
@@ -24,6 +76,11 @@ async function api(path, options = {}) {
     res = await fetch(path, options);
   } catch (_) {
     throw new Error("Can't reach the Heracross backend. Start it with scripts\\start.ps1 and keep that window open.");
+  }
+  if (res.status === 401) {
+    // Session expired or signed out elsewhere.
+    toLogin();
+    throw new Error("Signed out. Redirecting to the sign-in page…");
   }
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
@@ -34,19 +91,6 @@ async function api(path, options = {}) {
     throw new Error(detail);
   }
   return (res.headers.get("content-type") || "").includes("json") ? res.json() : res.text();
-}
-
-function withActor(path) {
-  return `${path}${path.includes("?") ? "&" : "?"}approver=${encodeURIComponent(actor())}`;
-}
-
-function requireActor() {
-  if (!actor()) {
-    alert("Enter your name in 'Acting as' first. Every decision is recorded with who made it.");
-    $("actor").focus();
-    return false;
-  }
-  return true;
 }
 
 function ago(iso) {
@@ -69,6 +113,173 @@ function renderKpis() {
     kpi(risky, "unintended flows still reachable", risky ? "bad" : "good") +
     kpi(serious, "critical or high findings", serious ? "bad" : "good") +
     kpi(worst.direct_score, `worst direct blast radius (${short(worst.source)})`, worst.direct_score > 5 ? "warn" : "good");
+}
+
+// ---------- business health (canary transaction) ----------
+const BIZ_STEPS = [
+  ["open portal", "Open the employee portal"],
+  ["sign in", "Sign in (web → api → auth, db)"],
+  ["load home", "Verify the session (web → auth)"],
+  ["load directory", "Load the directory (web → api → cache, db)"],
+];
+
+function bizStepsHtml(h) {
+  // Steps before the failing one passed; later ones never ran.
+  let idx = BIZ_STEPS.findIndex(([k]) => k === h.step);
+  if (idx < 0) idx = 0;
+  return `<ul class="biz-steps">${BIZ_STEPS.map(([, label], i) => {
+    const cls = h.ok || i < idx ? "" : i === idx ? "fail" : "skip";
+    return `<li class="${cls}">${esc(label)}</li>`;
+  }).join("")}</ul>`;
+}
+
+function renderBusiness(h) {
+  const badge = $("biz-badge");
+  badge.className = `badge ${h.ok ? "good" : "bad"}`;
+  badge.textContent = h.ok ? `Business OK · ${h.ms} ms` : "Business: sign-in failing";
+  $("ov-business").innerHTML = `
+    <div class="biz-big"><b class="${h.ok ? "ok" : "bad"}">${h.ok ? "Healthy" : "Failing"}</b><span class="hint" style="margin:0">Acme sign-in · ${h.ms} ms · ${esc(ago(h.at))}</span></div>
+    ${bizStepsHtml(h)}
+    <p class="hint" style="margin:0">${esc(h.detail.charAt(0).toUpperCase() + h.detail.slice(1))}. A real employee session run from inside the portal pod, so every hop passes through the enforced policies.</p>`;
+}
+
+async function loadBusiness(refresh = false) {
+  try {
+    if (refresh) $("biz-refresh").disabled = true;
+    state.business = await api(`/business/health${refresh ? "?refresh=true" : ""}`);
+    renderBusiness(state.business);
+  } catch (_) {
+  } finally {
+    $("biz-refresh").disabled = false;
+  }
+}
+
+function checkRow(label, c) {
+  return `<tr><td>${esc(label)}</td><td class="res ${c.ok ? "ok" : "bad"}">${c.ok ? "OK" : "FAIL"}</td><td>${esc(c.ok ? c.detail : `${c.step}: ${c.detail}`)}</td><td class="ms">${c.ms} ms</td></tr>`;
+}
+
+function renderCanary(c) {
+  if (!c) {
+    $("wb-canary").innerHTML = `<p class="empty">Not guarded yet. After every enforcement Heracross signs in to the Acme portal as a real employee; if the business breaks because of the new policy, it rolls the policy back by itself.</p>`;
+    return;
+  }
+  const head = {
+    passed: ["✓", "Passed: the business still works"],
+    rolled_back: ["↺", "Rolled back automatically"],
+    skipped: ["!", "Skipped: the business was already failing"],
+  }[c.status];
+  const rows = [checkRow("before", c.baseline), ...c.checks.map((x, i) => checkRow(`after #${i + 1}`, x))];
+  if (c.status === "rolled_back") rows.push(checkRow("after undo", c.recovery));
+  $("wb-canary").innerHTML = `<div class="canary ${esc(c.status)}">
+      <div class="canary-head"><span>${head[0]}</span>${esc(head[1])}</div>
+      <p>${esc(c.reason)}${c.status === "rolled_back" ? ` Undone in ${c.rollback_ms} ms; business ${c.recovered ? "recovered" : "still failing"}.` : ""}</p>
+      <table class="checks">${rows.join("")}</table>
+      <p class="hint" style="margin:.5rem 0 0">${esc(new Date(c.at).toLocaleString())} · recorded in the audit chain as <code>canary_${esc(c.status)}</code></p>
+    </div>`;
+}
+
+function canaryNotice(rec, c) {
+  if (!c) return null;
+  if (c.status === "rolled_back") {
+    return `<div class="notice bad"><span class="n-ico">↺</span><div><b>The canary guard rolled this policy back.</b>${esc(c.reason)} Undone in ${c.rollback_ms} ms; the business ${c.recovered ? "is healthy again" : "is still failing"}.</div></div>`;
+  }
+  if (c.status === "passed") {
+    return `<div class="notice good"><span class="n-ico">✓</span><div><b>Enforced, and the business still works.</b>${esc(c.reason)}</div></div>`;
+  }
+  return `<div class="notice warn"><span class="n-ico">!</span><div><b>Enforced without a canary verdict.</b>${esc(c.reason)}</div></div>`;
+}
+
+// ---------- lab scenarios ----------
+async function loadLab() {
+  try {
+    state.lab = await api("/lab/scenarios");
+  } catch (_) {
+    return;
+  }
+  const active = state.lab.filter((s) => s.active);
+  const banner = $("lab-banner");
+  banner.hidden = !active.length;
+  banner.innerHTML = active
+    .map((s) => `<strong>Lab scenario active: ${esc(s.title)}.</strong> ${esc(s.summary)} Policies generated now can break the business; the canary guard is the safety net. <a href="#/policies">Policy board</a>`)
+    .join("<br>");
+  $("lab-scenarios").innerHTML = state.lab
+    .map((s) => `<div class="scenario ${s.active ? "on" : ""}">
+        <div>
+          <h4>${esc(s.title)} ${s.active ? '<span class="pill-on">on</span>' : ""}</h4>
+          <p>${esc(s.summary)}</p>
+          <p class="how">${esc(s.how)}</p>
+        </div>
+        ${isAdmin()
+          ? `<button class="btn ${s.active ? "btn-secondary" : "btn-violet"} btn-sm" data-scenario="${esc(s.name)}" data-on="${s.active ? "false" : "true"}">${s.active ? "Turn off" : "Turn on"}</button>`
+          : '<span class="hint" style="margin:0">admin only</span>'}
+      </div>`)
+    .join("");
+  $("lab-scenarios").querySelectorAll("[data-scenario]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await api(`/lab/scenarios/${btn.dataset.scenario}?on=${btn.dataset.on}`, { method: "POST" });
+      } catch (e) {
+        alert(e.message);
+      }
+      await loadLab();
+      loadAll().catch((e) => showLoadError(e.message));
+    })
+  );
+}
+
+// ---------- dashboard overview ----------
+function renderOverview() {
+  const counts = { enforced: 0, staged: 0, visibility: 0 };
+  state.recs.forEach((r) => counts[modeOf(r.status).key]++);
+  const total = state.recs.length || 1;
+  const pct = (n) => `${(n / total) * 100}%`;
+  $("ov-coverage").innerHTML = state.recs.length
+    ? `<div class="cov-bar" title="share of exposed workloads in each mode">
+        <span class="cov-enforced" style="width:${pct(counts.enforced)}"></span>
+        <span class="cov-staged" style="width:${pct(counts.staged)}"></span>
+        <span class="cov-visibility" style="width:${pct(counts.visibility)}"></span>
+      </div>
+      <div class="cov-list">
+        <div class="cov-item"><b class="ok">${counts.enforced}</b><span>Enforced</span></div>
+        <div class="cov-item"><b style="color:var(--accent)">${counts.staged}</b><span>Staged (approved)</span></div>
+        <div class="cov-item"><b style="color:var(--amber)">${counts.visibility}</b><span>Visibility only</span></div>
+      </div>
+      <p class="hint" style="margin:.8rem 0 0">${counts.enforced} of ${state.recs.length} exposed workloads have a least-privilege policy enforced.</p>`
+    : `<p class="empty">No workload receives unintended traffic.</p>`;
+
+  const top = state.risks.slice(0, 5);
+  $("ov-findings").innerHTML = top.length
+    ? `<div class="table-wrap"><table class="data"><thead><tr><th>Flow</th><th>Severity</th><th>Why</th><th>Status</th></tr></thead><tbody>${top
+        .map((f) => {
+          const rec = state.recs.find((r) => r.target === f.target);
+          const m = rec ? modeOf(rec.status) : null;
+          return `<tr><td class="mono">${esc(short(f.source))} → ${esc(short(f.target))}:${f.port}</td>
+            <td><span class="sev sev-${esc(f.severity)}">${esc(f.severity)}</span> <span class="mono">${f.score}</span></td>
+            <td>${esc(f.factors.slice(0, 2).map((x) => x.explanation).join("; "))}</td>
+            <td>${m ? `<span class="status st-${esc(rec.status)}">${esc(m.label)}</span>` : "—"}</td></tr>`;
+        })
+        .join("")}</tbody></table></div>`
+    : `<p class="empty">No open findings. Every reachable flow is declared intent.</p>`;
+
+  renderOverviewAttack();
+}
+
+function renderOverviewAttack() {
+  const s = state.lastStory;
+  if (!s) {
+    $("ov-attack").innerHTML = `<p class="empty">No attack simulation has run yet. <a href="#/attack">Run the attack story</a> to validate the current policies.</p>`;
+    return;
+  }
+  const [cls, text] = { breach: ["bad", "Breach"], partial: ["warn", "Partial exposure"], contained: ["good", "Contained"] }[s.outcome];
+  $("ov-attack").innerHTML = `<div class="ov-attack"><p class="big ${cls}">${esc(text)}</p>
+    <dl>
+      <dt>Foothold</dt><dd class="mono">${esc(s.foothold)}</dd>
+      <dt>Data reached</dt><dd>${s.sensitive_reached.length ? s.sensitive_reached.map((t) => `<span class="bad">${esc(t)}</span>`).join(", ") : '<span class="ok">none</span>'}</dd>
+      <dt>Broken by</dt><dd>${s.broken_by.length ? s.broken_by.map((p) => `<code>${esc(p)}</code>`).join(" ") : "—"}</dd>
+      <dt>Business</dt><dd>${s.business_working} of ${s.business_total} flows working</dd>
+      <dt>Ran</dt><dd>${esc(new Date(s.finished_at).toLocaleString())}</dd>
+    </dl></div>`;
 }
 
 // ---------- topology ----------
@@ -121,7 +332,7 @@ function renderTopology() {
   const transitive = cr ? new Set(cr.transitive) : new Set();
 
   const markers = [
-    ["ok", "#22c55e"], ["risk", "#ef4444"], ["denied", "#3a4152"], ["external", "#22c55e"], ["broken", "#f59e0b"],
+    ["ok", "#22a356"], ["risk", "#dc2626"], ["denied", "#c3cbd6"], ["external", "#22a356"], ["broken", "#f59e0b"],
   ]
     .map(([n, c]) => `<marker id="m-${n}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`)
     .join("");
@@ -144,14 +355,16 @@ function renderTopology() {
     })
     .join("");
 
-  const nodeFor = (id, label, sub, cls) => {
+  const nodeFor = (id, label, sub, cls, sensitivity) => {
     const p = pos[id];
-    return `<g class="node ${cls}" data-id="${esc(id)}" transform="translate(${p.x},${p.y})">
+    const title = id === "internet" ? "internet" : `${id} · ${MODE_TITLE[modeForWorkload(id)] || "no inbound exposure"}`;
+    return `<g class="node ${cls}" data-id="${esc(id)}" transform="translate(${p.x},${p.y})"><title>${esc(title)}</title>
       <circle class="ring" r="${R + 6}"/>
       <circle class="core" r="${R}"/>
       <text class="name" dy="4">${esc(label)}</text>
       ${sub ? `<text class="sub" dy="${R + 15}">${esc(sub)}</text>` : ""}
       ${cls.includes("exposed") ? `<circle class="exposed" cx="${R - 4}" cy="${-R + 4}" r="5"/>` : ""}
+      ${sensitivity && sensitivity !== "low" ? `<circle class="sensdot ${sensitivity}" cx="${-R + 4}" cy="${-R + 4}" r="5"/>` : ""}
     </g>`;
   };
 
@@ -159,7 +372,8 @@ function renderTopology() {
     nodeFor("internet", "net", "internet", reached ? "dim" : "") +
     state.snapshot.discovery.workloads
       .map((w) => {
-        let cls = `sens-${w.sensitivity}${w.internet_exposed ? " exposed" : ""}`;
+        const mode = modeForWorkload(w.id);
+        let cls = `sens-${w.sensitivity}${w.internet_exposed ? " exposed" : ""}${mode ? ` mode-${mode}` : ""}`;
         if (cr) {
           if (w.id === cr.source) cls += " compromised";
           else if (direct.has(w.id)) cls += " hit-direct";
@@ -167,7 +381,7 @@ function renderTopology() {
           else cls += " dim";
         }
         const sub = w.sensitivity !== "low" ? `${w.sensitivity} sensitivity` : w.internet_exposed ? "internet-facing" : "";
-        return nodeFor(w.id, w.name, sub, cls);
+        return nodeFor(w.id, w.name, sub, cls, w.sensitivity);
       })
       .join("");
 
@@ -254,41 +468,93 @@ function renderMatrix() {
   $("matrix").innerHTML = `<table class="matrix">${header}${body}</table>`;
 }
 
-// ---------- recommendations ----------
+// ---------- policy board ----------
 function renderRecs() {
+  const pending = state.recs.filter((r) => r.status === "pending").length;
+  $("nav-pending").hidden = !pending;
+  $("nav-pending").textContent = pending;
   if (!state.recs.length) {
-    $("recs").innerHTML = `<p class="empty">No recommendations: no workload receives unintended traffic.</p>`;
+    $("recs").innerHTML = `<p class="empty" style="padding:1rem">No recommendations: no workload receives unintended traffic.</p>`;
     return;
   }
-  $("recs").innerHTML = state.recs
-    .map(
-      (r) => `<div class="rec ${r.id === state.selected ? "selected" : ""}" data-id="${esc(r.id)}">
-        <div class="rec-top"><span class="rec-target">${esc(r.target)}</span><span class="sev sev-${esc(r.max_severity)}">${esc(r.max_severity)} ${r.score}</span></div>
-        <div class="rec-action">${esc(r.action)}</div>
-        <div class="chips">${r.blocks.map((b) => `<span class="chip red">✕ ${esc(short(b))}</span>`).join("")}</div>
-        <span class="status st-${esc(r.status)}">${esc(r.status.replace("_", " "))}</span>
-        ${r.decided_by ? `<span class="hint"> by ${esc(r.decided_by)}</span>` : ""}
-      </div>`
-    )
+  const zoneOf = (id) => state.snapshot?.discovery.workloads.find((w) => w.id === id)?.zone || "";
+  const rows = state.recs
+    .map((r) => {
+      const m = { ...modeOf(r.status) };
+      if (r.status === "rolled_back" && r.decided_by === "canary-guard") m.note = "auto-rolled back by the canary guard";
+      const when = r.decided_at ? new Date(r.decided_at).toLocaleString() : "";
+      return `<tr class="rec ${r.id === state.selected ? "selected" : ""}" data-id="${esc(r.id)}">
+        <td><span class="rec-target">${esc(r.target)}</span><span class="rec-sub">heracross-harden-${esc(short(r.target))}</span></td>
+        <td>${esc(zoneOf(r.target))}</td>
+        <td><span class="status st-${esc(r.status)}">${esc(m.label)}</span><span class="mode-label">${esc(m.note)}</span></td>
+        <td><span class="sev sev-${esc(r.max_severity)}">${esc(r.max_severity)}</span> <span class="mono">${r.score}</span></td>
+        <td>${r.blocks.map((b) => `<span class="chip red">${esc(short(b))}</span>`).join(" ")}</td>
+        <td class="mono">${r.allow.map((a) => esc(`${short(a.source)}:${a.port}`)).join(", ") || "—"}</td>
+        <td>${r.decided_by ? `${esc(r.decided_by)}<span class="rec-sub">${esc(when)}</span>` : '<span class="rec-sub">—</span>'}</td>
+      </tr>`;
+    })
     .join("");
-  $("recs").querySelectorAll(".rec").forEach((el) => el.addEventListener("click", () => openWorkbench(el.dataset.id)));
+  $("recs").innerHTML = `<table class="data board">
+    <thead><tr><th>Workload / policy</th><th>Zone</th><th>Mode</th><th>Severity</th><th>Blocks</th><th>Allows only</th><th>Decided by</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+  $("recs").querySelectorAll(".rec").forEach((el) => {
+    if (state.busy) el.classList.add("locked");
+    el.addEventListener("click", () => {
+      if (state.busy) return;
+      openWorkbench(el.dataset.id);
+      $("workbench").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
 }
 
 // ---------- workbench ----------
+let progressTimer = null;
+
 function progress(text) {
+  clearInterval(progressTimer);
+  progressTimer = null;
   $("wb-progress").hidden = !text;
-  $("wb-progress").textContent = text || "";
+  if (!text) {
+    $("wb-progress").textContent = "";
+    return;
+  }
+  // A ticking clock, so a long enforcement never looks like a dead click.
+  const started = Date.now();
+  const paint = () => {
+    $("wb-progress").innerHTML = `${esc(text)}<span class="elapsed">${Math.floor((Date.now() - started) / 1000)}s</span>`;
+  };
+  paint();
+  progressTimer = setInterval(paint, 500);
 }
 
 function actionButtons(rec) {
-  const b = (action, label, cls) => `<button class="btn btn-sm ${cls}" data-act="${action}">${label}</button>`;
+  const b = (action, label, cls, busy) => `<button class="btn btn-sm ${cls}" data-act="${action}" data-busy="${busy || ""}">${label}</button>`;
   const out = [];
-  if (["pending", "rejected", "rolled_back"].includes(rec.status)) out.push(b("approve", "Approve", "btn-approve"));
-  if (["pending", "approved"].includes(rec.status)) out.push(b("reject", "Reject", "btn-reject"));
-  if (rec.status === "approved") out.push(b("enforce", "Enforce", "btn-enforce"));
-  if (rec.status === "enforced") out.push(b("rollback", "Roll back", "btn-rollback"));
+  if (isAdmin()) {
+    if (["pending", "rejected", "rolled_back"].includes(rec.status)) {
+      out.push(b("approve-and-enforce", "Approve &amp; enforce", "btn-enforce", "Enforcing…"));
+      out.push(b("approve", "Approve only", "btn-ghost", "Approving…"));
+    }
+    if (rec.status === "approved") out.push(b("enforce", "Enforce", "btn-enforce", "Enforcing…"));
+    if (["pending", "approved"].includes(rec.status)) out.push(b("reject", "Reject", "btn-reject", "Rejecting…"));
+    if (rec.status === "enforced") out.push(b("rollback", "Roll back", "btn-rollback", "Rolling back…"));
+  } else if (state.me) {
+    out.push(`<span class="hint" style="margin:0">Analyst: read-only. An admin approves and enforces.</span>`);
+  }
   out.push(b("report", "Evidence report", "btn-ghost"));
   return out.join("");
+}
+
+function lockActions(clicked) {
+  state.busy = true;
+  $("wb-actions").querySelectorAll("button").forEach((btn) => (btn.disabled = true));
+  if (clicked) clicked.classList.add("busy");
+  document.querySelectorAll(".rec").forEach((el) => el.classList.add("locked"));
+}
+
+function unlockActions() {
+  state.busy = false;
+  document.querySelectorAll(".rec.locked").forEach((el) => el.classList.remove("locked"));
 }
 
 function renderFindings(rec) {
@@ -374,19 +640,31 @@ async function openWorkbench(id) {
   if (!rec) return;
   $("workbench").hidden = false;
   $("wb-title").textContent = `Workbench · ${rec.target}`;
-  $("wb-subtitle").textContent = `${rec.action} · status: ${rec.status.replace("_", " ")}${rec.decided_by ? ` (by ${rec.decided_by})` : ""}`;
+  $("wb-subtitle").textContent = `${rec.action} · mode: ${modeOf(rec.status).label} (${modeOf(rec.status).note})${rec.decided_by ? ` · by ${rec.decided_by}` : ""}`;
   $("wb-actions").innerHTML = actionButtons(rec);
-  $("wb-actions").querySelectorAll("[data-act]").forEach((btn) => btn.addEventListener("click", () => act(rec, btn.dataset.act)));
+  $("wb-actions").querySelectorAll("[data-act]").forEach((btn) => {
+    btn.disabled = state.busy && btn.dataset.act !== "report";
+    btn.addEventListener("click", () => act(rec, btn.dataset.act, btn));
+  });
   $("wb-ai-source").textContent = "";
   $("wb-advice").innerHTML = `<button class="btn btn-ghost btn-sm" id="wb-advice-btn">Explain this recommendation</button>`;
   $("wb-advice-btn").addEventListener("click", () => explain(rec.id));
   renderFindings(rec);
   $("wb-whatif").innerHTML = `<p class="empty">Simulating…</p>`;
   $("wb-verdict").innerHTML = "";
-  const [w, v] = await Promise.all([api(`/recommendations/${id}/whatif`), api(`/recommendations/${id}/verdict`)]);
+  $("wb-canary").innerHTML = "";
+  const notice = state.notice && state.notice.rec === id ? state.notice.html : null;
+  $("wb-notice").hidden = !notice;
+  $("wb-notice").innerHTML = notice || "";
+  const [w, v, c] = await Promise.all([
+    api(`/recommendations/${id}/whatif`),
+    api(`/recommendations/${id}/verdict`),
+    api(`/recommendations/${id}/canary`),
+  ]);
   if (state.selected !== id) return;
   renderWhatIf(rec, w);
   renderVerdict(v);
+  renderCanary(c);
 }
 
 async function explain(id) {
@@ -399,35 +677,74 @@ async function explain(id) {
   loadAudit();
 }
 
-async function act(rec, action) {
+const CONFIRM = {
+  "approve-and-enforce": (rec, who) =>
+    `Approve and enforce the least-privilege ingress policy on ${rec.target} as ${who}?\n\n` +
+    `Both steps are recorded under your account. Heracross captures a baseline, applies the NetworkPolicy to the live cluster, and re-tests every flow.`,
+  enforce: (rec, who) =>
+    `Apply the least-privilege ingress policy to ${rec.target} as ${who}?\n\nHeracross will capture a baseline, apply the NetworkPolicy to the live cluster, and re-test every flow.`,
+  rollback: (rec, who) => `Roll back the policy on ${rec.target} as ${who}?\n\nThe blocked flows will become reachable again.`,
+};
+
+const PROGRESS = {
+  "approve-and-enforce": "Approving → baseline (network + Acme sign-in) → applying NetworkPolicy → re-probing all flows → canary: is the business still working?",
+  enforce: "Baseline (network + Acme sign-in) → applying NetworkPolicy → re-probing all flows → canary: is the business still working?",
+  rollback: "Rolling back the policy…",
+  approve: "Recording approval…",
+  reject: "Recording rejection…",
+};
+
+async function act(rec, action, button) {
   if (action === "report") {
     window.open(`/recommendations/${rec.id}/report`, "_blank", "noopener");
     return;
   }
-  if (!requireActor()) return;
-  const who = actor();
-  if (action === "enforce" && !confirm(`Apply least-privilege ingress policy to ${rec.target} as "${who}"?\n\nHeracross will capture a baseline, apply the NetworkPolicy to the live cluster, and re-test every flow.`)) return;
-  if (action === "rollback" && !confirm(`Roll back the policy on ${rec.target} as "${who}"?\n\nThe blocked flows will become reachable again.`)) return;
+  // The first click wins. Later clicks while a change is running are ignored
+  // here, and refused by the server's change lock if one ever got through.
+  if (state.busy) return;
+  const ask = CONFIRM[action];
+  if (ask && !confirm(ask(rec, state.me.username))) return;
 
+  lockActions(button);
+  // A previous result for this policy must not linger while a new one runs.
+  state.notice = null;
+  $("wb-notice").hidden = true;
+  $("wb-notice").innerHTML = "";
+  progress(PROGRESS[action]);
+  let failed = null;
+  let result = null;
   try {
-    if (action === "enforce") progress("Capturing baseline → applying NetworkPolicy → waiting for the dataplane → re-probing all flows…");
-    else if (action === "rollback") progress("Rolling back…");
-    await api(withActor(`/recommendations/${rec.id}/${action}`), { method: "POST" });
+    result = await api(`/recommendations/${rec.id}/${action}`, { method: "POST" });
   } catch (e) {
-    alert(e.message);
+    failed = e.message;
   } finally {
     progress("");
+    unlockActions();
   }
-  await loadAll(action === "enforce" || action === "rollback");
-  await openWorkbench(rec.id);
+  if (failed) alert(failed);
+  const notice = canaryNotice(rec, result && result.canary);
+  state.notice = notice ? { rec: rec.id, html: notice } : null;
+  if (result && result.canary) loadBusiness();
+
+  // Show the new status straight away from the cheap list, then refresh the
+  // graph, matrix and attack paths (a full re-probe) in the background.
+  try {
+    state.recs = await api("/recommendations?refresh=false");
+    renderRecs();
+    await openWorkbench(rec.id);
+  } catch (e) {
+    alert(e.message);
+  }
+  const changedCluster = ["enforce", "approve-and-enforce", "rollback"].includes(action);
+  loadAll(changedCluster).catch((e) => showLoadError(e.message));
 }
 
 // ---------- audit ----------
 async function loadAudit() {
   const [events, chain] = await Promise.all([api("/audit/events"), api("/audit/verify")]);
   const badge = $("chain-badge");
-  badge.className = `badge-lg ${chain.valid ? "good" : "bad"}`;
-  badge.textContent = chain.valid ? `✓ audit chain verified · ${chain.events} events` : `✕ audit chain broken at #${chain.first_bad_seq}`;
+  badge.className = `badge ${chain.valid ? "good" : "bad"}`;
+  badge.textContent = chain.valid ? `Audit chain verified · ${chain.events} events` : `Audit chain broken at #${chain.first_bad_seq}`;
   $("audit-verify").innerHTML = chain.valid
     ? `<span class="ok">✓ Chain intact.</span> <span class="hint">${chain.events} events · head <code>${esc(chain.head.slice(0, 24))}…</code></span>`
     : `<span class="bad">✕ ${esc(chain.reason)} at event #${chain.first_bad_seq}.</span>`;
@@ -458,7 +775,7 @@ async function loadDrift() {
 async function loadAdvisorStatus() {
   const s = await api("/advisor/status");
   const b = $("ai-badge");
-  b.className = `badge-lg ${s.reachable && s.model_present ? "info" : ""}`;
+  b.className = `badge ${s.reachable && s.model_present ? "info" : ""}`;
   b.textContent = s.reachable && s.model_present ? `AI advisor · ${s.model}` : "AI offline · template explanations";
 }
 
@@ -473,10 +790,11 @@ async function loadAll(refresh = false) {
   populateCompromiseSelect();
   renderMatrix();
   renderRecs();
+  renderOverview();
   if (state.compromise) await selectCompromise(state.compromise);
   else renderTopology();
   await loadFootholds();
-  await Promise.all([loadAudit(), loadDrift(), loadLastAttack()]);
+  await Promise.all([loadAudit(), loadDrift(), loadLastAttack(), loadLab()]);
 }
 
 function attackFoothold() {
@@ -589,6 +907,160 @@ function finishAttack() {
   btn.innerHTML = "&#9654; Launch simulated recon";
 }
 
+// ---------- attack story ----------
+const STORY_STAGES = [
+  { id: "recon", name: "Reconnaissance", goal: "Find a way in from the internet" },
+  { id: "initial_access", name: "Initial access", goal: "Get a foothold (assumed, not performed)" },
+  { id: "discovery", name: "Internal discovery", goal: "Map what the foothold can talk to" },
+  { id: "lateral", name: "Lateral movement", goal: "Reach the sensitive data stores" },
+  { id: "impact", name: "Impact", goal: "Take the data" },
+];
+const STAGE_LABEL = {
+  pending: "waiting", running: "in progress…", done: "done", assumed: "assumed",
+  succeeded: "attacker succeeds", partial: "partly succeeds", blocked: "blocked", prevented: "prevented",
+};
+let storySource = null;
+let storyQueue = [];
+let storyPlaying = false;
+
+function renderStoryStages(stages = STORY_STAGES) {
+  $("story-stages").innerHTML = stages
+    .map((s) => `<li class="story-stage st-pending" id="stage-${esc(s.id)}">
+        <span class="s-name">${esc(s.name)}</span>${esc(s.goal)}
+        <span class="s-status">${STAGE_LABEL.pending}</span><span class="s-head"></span></li>`)
+    .join("");
+}
+
+function setStage(id, status, headline) {
+  const el = $(`stage-${id}`);
+  if (!el) return;
+  el.className = `story-stage st-${status}`;
+  el.querySelector(".s-status").textContent = STAGE_LABEL[status] || status;
+  if (headline) el.querySelector(".s-head").textContent = headline;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function typeLine(msg) {
+  const term = $("story-terminal");
+  const line = document.createElement("div");
+  const tone = msg.tone ? ` t-${msg.tone}` : "";
+  line.className = msg.kind === "cmd" ? "t-cmd" : msg.kind === "comment" ? "t-comment" : `t-out${tone}`;
+  term.appendChild(line);
+  if (msg.kind === "cmd") {
+    // Type commands out so an audience can follow what is being run.
+    const caret = document.createElement("span");
+    caret.className = "caret";
+    caret.innerHTML = "&nbsp;";
+    for (let i = 1; i <= msg.text.length; i++) {
+      line.textContent = msg.text.slice(0, i);
+      line.appendChild(caret);
+      term.scrollTop = term.scrollHeight;
+      await sleep(14);
+    }
+    caret.remove();
+  } else {
+    line.textContent = msg.text;
+    await sleep(msg.kind === "comment" ? 220 : 120);
+  }
+  term.scrollTop = term.scrollHeight;
+}
+
+function renderStoryVerdict(s, business) {
+  const outcome = {
+    breach: ["bad", "Breach: the attacker reaches sensitive data"],
+    partial: ["warn", "Partial: some sensitive data is still reachable"],
+    contained: ["good", "Contained: the attack chain is broken"],
+  }[s.outcome];
+  const prev = state.storyPrevious;
+  const compare =
+    prev && prev.outcome !== s.outcome
+      ? `<dt>Before</dt><dd>${esc(prev.outcome)} (${esc(new Date(prev.finished_at).toLocaleTimeString())}) → now <b>${esc(s.outcome)}</b></dd>`
+      : "";
+  const biz = business || { working: s.business_working, total: s.business_total, broken: [] };
+  $("story-verdict").innerHTML = `
+    <p class="big ${outcome[0]}">${esc(outcome[1])}</p>
+    <dl>
+      <dt>Foothold</dt><dd>${esc(s.foothold)} <span class="hint">(simulated)</span></dd>
+      <dt>Chain broken at</dt><dd>${s.chain_broken_at ? `Stage 4, lateral movement` : '<span class="bad">not broken</span>'}</dd>
+      <dt>Broken by</dt><dd>${s.broken_by.length ? s.broken_by.map((p) => `<code>${esc(p)}</code>`).join(", ") : "—"}</dd>
+      <dt>Data reached</dt><dd>${s.sensitive_reached.length ? s.sensitive_reached.map((t) => `<span class="bad">${esc(t)}</span>`).join(", ") : '<span class="ok">none</span>'}</dd>
+      <dt>Business</dt><dd><span class="${biz.working === biz.total ? "ok" : "bad"}">${biz.working} of ${biz.total}</span> in-cluster declared flows still working${biz.broken && biz.broken.length ? ` (broken: ${esc(biz.broken.join(", "))})` : ""}</dd>
+      ${compare}
+    </dl>
+    ${s.outcome !== "contained" ? '<p class="hint" style="margin:.7rem 0 0">Next: open the matching recommendation below, <b>Approve &amp; enforce</b>, then run the story again.</p>' : ""}`;
+}
+
+async function playStory() {
+  if (storyPlaying) return;
+  storyPlaying = true;
+  let business = null;
+  while (storyQueue.length) {
+    const msg = storyQueue.shift();
+    if (msg.event === "start") {
+      state.storyPrevious = msg.previous;
+      renderStoryStages(msg.stages);
+    } else if (msg.event === "stage") {
+      setStage(msg.id, msg.status, msg.headline);
+      if (msg.status !== "running") await sleep(350);
+    } else if (msg.event === "line") {
+      await typeLine(msg);
+    } else if (msg.event === "business") {
+      business = msg;
+    } else if (msg.event === "summary") {
+      renderStoryVerdict(msg, business);
+      state.lastStory = msg;
+      renderOverviewAttack();
+      finishStory();
+      loadAudit().catch(() => {});
+      loadLastAttack();
+    } else if (msg.event === "error") {
+      await typeLine({ kind: "out", tone: "bad", text: msg.detail });
+      finishStory();
+    }
+  }
+  storyPlaying = false;
+}
+
+function runStory() {
+  if (storySource) storySource.close();
+  const btn = $("story-btn");
+  btn.disabled = true;
+  btn.classList.add("running");
+  btn.innerHTML = "Running&hellip;";
+  storyQueue = [];
+  $("story-terminal").innerHTML = "";
+  $("story-verdict").innerHTML = '<p class="empty">Story in progress…</p>';
+  renderStoryStages();
+  let gotAny = false;
+  storySource = new EventSource(`/attack/story/stream?foothold=${encodeURIComponent(attackFoothold())}`);
+  storySource.onmessage = (ev) => {
+    gotAny = true;
+    const msg = JSON.parse(ev.data);
+    storyQueue.push(msg);
+    if (msg.event === "summary" || msg.event === "error") {
+      storySource.close();
+      storySource = null;
+    }
+    playStory();
+  };
+  storySource.onerror = () => {
+    if (storySource) storySource.close();
+    storySource = null;
+    if (!gotAny) {
+      storyQueue.push({ event: "error", detail: "Couldn't reach the attack-story stream. Is the backend running?" });
+      playStory();
+    }
+  };
+}
+
+function finishStory() {
+  const btn = $("story-btn");
+  btn.disabled = false;
+  btn.classList.remove("running");
+  btn.innerHTML = "&#9654; Run attack story";
+}
+
 // A failed load used to leave the page silently empty. Say what's wrong and
 // keep retrying, so the dashboard recovers by itself once the cluster is up.
 const RETRY_MS = 10000;
@@ -611,15 +1083,31 @@ async function boot() {
   }
 }
 
-function init() {
+async function loadMe() {
+  state.me = await api("/auth/me");
+  $("whoami-initial").textContent = state.me.username.slice(0, 1);
+  $("whoami-name").textContent = state.me.username;
+  $("whoami-role").textContent = state.me.role;
+  $("whoami-role").className = `role-chip ${state.me.role}`;
+}
+
+async function init() {
+  showView();
+  window.addEventListener("hashchange", showView);
   try {
-    const saved = localStorage.getItem("hx-actor");
-    if (saved) $("actor").value = saved;
-  } catch (_) {}
-  $("actor").addEventListener("change", () => {
+    await loadMe();
+  } catch (e) {
+    if (e.message.startsWith("Signed out")) return; // already redirecting to sign-in
+    showLoadError(e.message);
+    setTimeout(init, RETRY_MS);
+    return;
+  }
+  $("logout-btn").addEventListener("click", async () => {
     try {
-      localStorage.setItem("hx-actor", actor());
-    } catch (_) {}
+      await fetch("/auth/logout", { method: "POST" });
+    } finally {
+      location.replace("/login");
+    }
   });
   $("refresh-btn").addEventListener("click", () =>
     loadAll(true)
@@ -630,6 +1118,16 @@ function init() {
   $("compromise-select").addEventListener("change", (e) => selectCompromise(e.target.value).catch((err) => alert(err.message)));
   $("verify-btn").addEventListener("click", () => loadAudit().catch((e) => alert(e.message)));
   $("attack-btn").addEventListener("click", launchAttack);
+  $("story-btn").addEventListener("click", runStory);
+  renderStoryStages();
+  api(`/attack/story/last?foothold=${encodeURIComponent(attackFoothold())}`)
+    .then((s) => {
+      if (s) {
+        state.lastStory = s;
+        renderOverviewAttack();
+      }
+    })
+    .catch(() => {});
   $("attack-foothold").addEventListener("change", () => {
     updateIncidentLink();
     $("attack-summary").innerHTML = "";
@@ -637,6 +1135,9 @@ function init() {
     loadLastAttack();
   });
   boot();
+  loadBusiness();
+  $("biz-refresh").addEventListener("click", () => loadBusiness(true));
+  setInterval(() => loadBusiness(), 30000);
   loadAdvisorStatus().catch(() => {});
   setInterval(() => loadDrift(), 15000);
   setInterval(() => loadAdvisorStatus().catch(() => {}), 60000);

@@ -1,3 +1,16 @@
+# Lab-only credentials for the fictional Acme Corp database. Real
+# deployments would use a secret manager, never values committed to git.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: acme-db
+  namespace: hx-data
+type: Opaque
+stringData:
+  POSTGRES_USER: acme
+  POSTGRES_PASSWORD: acme-lab-dev-only
+  POSTGRES_DB: acme
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,16 +35,12 @@ spec:
           image: postgres:16-alpine
           ports:
             - containerPort: 5432
-          env:
-            - name: POSTGRES_USER
-              value: heracross
-            - name: POSTGRES_PASSWORD
-              value: heracross-lab-dev-only
-            - name: POSTGRES_DB
-              value: heracrossdb
+          envFrom:
+            - secretRef:
+                name: acme-db
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", "heracross"]
+              command: ["pg_isready", "-U", "acme"]
             initialDelaySeconds: 5
             periodSeconds: 5
           resources:

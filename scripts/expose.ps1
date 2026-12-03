@@ -1,31 +1,49 @@
 <#
 .SYNOPSIS
-  Exposes the lab's `web` service to other machines (e.g. a Kali VM) so you can
-  run reconnaissance against the app's public entry point from the attacker
-  machine during the demo.
+  Publishes the Acme employee portal (the lab's internet-facing `web`
+  service) to the Kali VM, so the demo has a real "outside" view: from Kali
+  the company is one web portal and nothing else.
 
 .PARAMETER Port
-  Host port to publish on (default 8080). From Kali, browse/scan
-  http://<this-host-ip>:<port>.
+  Port to publish on (default 8080).
 
 .NOTES
-  This uses `kubectl port-forward --address 0.0.0.0`, which proxies straight to
-  the pod through the API server. That is fine for REACHING the app from Kali,
-  but it BYPASSES Kubernetes NetworkPolicy - so it is only for hitting the
-  intended public entry point, NOT for demonstrating deflection. The deflected
-  attack is the in-cluster lateral movement shown in the dashboard's Adversary
-  view. Keep this window open; Ctrl+C stops the forward.
+  - Binds ONLY to localhost and the VirtualBox host-only adapter
+    (usually 192.168.56.1), never to your Wi-Fi/LAN, so nothing outside the
+    PC <-> VM network can see the lab.
+  - Set the Kali VM's network adapter to "Host-only Adapter" in VirtualBox
+    (VM Settings > Network). You do that yourself; this script never touches
+    the VM.
+  - Uses `kubectl port-forward`, which enters the pod directly. That is the
+    legitimate front door (internet -> web is declared intent). The
+    lateral-movement part of the demo is the dashboard's Attack story.
+  - Windows may ask once whether kubectl may accept connections: allow it on
+    private networks.
+  - Keep this window open; Ctrl+C stops publishing.
 #>
 param([int]$Port = 8080)
 
 $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
 
-$hostIp = (Get-NetIPAddress -AddressFamily IPv4 |
-    Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" -and $_.PrefixOrigin -ne "WellKnown" } |
-    Select-Object -First 1).IPAddress
+$hostOnly = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    Where-Object { $_.InterfaceAlias -like "*VirtualBox*" -or $_.InterfaceAlias -like "*Host-Only*" } |
+    Select-Object -First 1
 
-Write-Host "Exposing the lab 'web' service on port $Port for external machines." -ForegroundColor Cyan
-if ($hostIp) { Write-Host "From Kali, target:  http://$hostIp`:$Port   (scan with: nmap -Pn -p $Port $hostIp)" -ForegroundColor Green }
-Write-Host "Reminder: this path bypasses NetworkPolicy; it is the entry-point demo, not the deflection." -ForegroundColor Yellow
+$addresses = "127.0.0.1"
+if ($hostOnly) {
+    $addresses = "127.0.0.1,$($hostOnly.IPAddress)"
+    Write-Host "VirtualBox host-only network found: $($hostOnly.IPAddress) ($($hostOnly.InterfaceAlias))" -ForegroundColor Green
+    Write-Host ""
+    Write-Host "From Kali (adapter set to Host-only):" -ForegroundColor Cyan
+    Write-Host "  Portal:   http://$($hostOnly.IPAddress):$Port"
+    Write-Host "  Scan:     nmap -Pn -p 1-10000 $($hostOnly.IPAddress)"
+    Write-Host "  Expect:   only $Port is published by the lab. The database and cache are never reachable from outside."
+} else {
+    Write-Host "No VirtualBox host-only adapter found, so publishing on localhost only." -ForegroundColor Yellow
+    Write-Host "In VirtualBox: File > Tools > Network Manager > Host-only Networks, create one, then set the Kali VM's adapter to it."
+}
 Write-Host ""
-kubectl port-forward --address 0.0.0.0 -n hx-dmz svc/web "${Port}:8000"
+Write-Host "Demo login on the portal: riya.kapoor / Acme@2026 (fictional employee)" -ForegroundColor Cyan
+Write-Host "Keep this window open; Ctrl+C stops publishing." -ForegroundColor DarkGray
+Write-Host ""
+kubectl port-forward --address $addresses -n hx-dmz svc/web "${Port}:8000"

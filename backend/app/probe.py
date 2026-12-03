@@ -7,7 +7,9 @@ from app.models import DiscoverySnapshot, ServiceTarget, Workload
 
 PROBE_CONTAINER = "probe"
 PROBE_TIMEOUT_S = 2
-MAX_PARALLEL_PROBES = 10
+# A blocked flow costs the full timeout, so the probe pass takes roughly
+# ceil(pairs / parallel) * timeout. 25 covers the whole lab in one wave.
+MAX_PARALLEL_PROBES = 25
 
 
 class OutOfScopeError(RuntimeError):
