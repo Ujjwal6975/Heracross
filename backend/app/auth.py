@@ -35,7 +35,7 @@ PBKDF2_ITERATIONS = 240_000
 MIN_PASSWORD_LEN = 8
 MAX_FAILURES = 5
 LOCKOUT_S = 60
-USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
+USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._@+-]{1,63}$")  # plain names or email addresses
 FIRST_LOGIN_FILE = Path(__file__).resolve().parent.parent / "FIRST_LOGIN.txt"
 
 # Used to spend the same time on unknown usernames as on known ones, so
@@ -83,7 +83,7 @@ def _dummy_hash() -> str:
 def _validate(username: str, password: str | None, role: str | None) -> str:
     username = (username or "").strip().lower()
     if not USERNAME_RE.match(username):
-        raise ValueError("Username must be 2-32 characters: lowercase letters, digits, '.', '_' or '-'.")
+        raise ValueError("Username must be 2-64 characters: letters, digits, '.', '_', '-', '@' or '+' (an email address works).")
     if password is not None and len(password) < MIN_PASSWORD_LEN:
         raise ValueError(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
     if role is not None and role not in ROLES:

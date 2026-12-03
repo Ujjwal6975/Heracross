@@ -57,6 +57,12 @@ def test_create_user_validates(username, password, role):
         auth.create_user(username, password, role)
 
 
+def test_email_username_allowed():
+    u = auth.create_user("Ops.Lead+lab@example.com", "longenough", "admin")
+    assert u.username == "ops.lead+lab@example.com"
+    assert auth.get_user("OPS.LEAD+LAB@EXAMPLE.COM").is_admin
+
+
 def test_duplicate_user_refused(users):
     with pytest.raises(ValueError, match="already exists"):
         auth.create_user("boss", "another-pass", "admin")
