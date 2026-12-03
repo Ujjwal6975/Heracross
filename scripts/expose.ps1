@@ -25,8 +25,13 @@ param([int]$Port = 8080)
 
 $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
 
+# Windows usually names the adapter "Ethernet N"; its description is what
+# says VirtualBox Host-Only, so match on either.
+$vboxIfIndex = Get-NetAdapter -ErrorAction SilentlyContinue |
+    Where-Object { $_.InterfaceDescription -like "*VirtualBox*Host-Only*" -or $_.Name -like "*VirtualBox*" -or $_.Name -like "*Host-Only*" } |
+    Select-Object -ExpandProperty ifIndex
 $hostOnly = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-    Where-Object { $_.InterfaceAlias -like "*VirtualBox*" -or $_.InterfaceAlias -like "*Host-Only*" } |
+    Where-Object { $vboxIfIndex -contains $_.InterfaceIndex } |
     Select-Object -First 1
 
 $addresses = "127.0.0.1"
